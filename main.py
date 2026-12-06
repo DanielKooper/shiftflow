@@ -15,7 +15,7 @@ from bot.core import create_bot, create_dispatcher
 from api.routes import router as api_router
 
 load_dotenv()
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 log = logging.getLogger("shiftflow")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -23,11 +23,12 @@ WEBAPP_DIR = os.path.join(BASE_DIR, "webapp")
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 
-# Railway передаёт порт через переменную PORT
-PORT = int(os.getenv("PORT", 8080))
+# Явно читаем PORT из окружения (Railway передаёт его сам)
+PORT = int(os.getenv("PORT", "8080"))
+log.info(f"🔌 PORT из окружения: {os.getenv('PORT', 'не задан')}")
 log.info(f"🔌 Запуск на порту: {PORT}")
 
-PUBLIC_URL = os.getenv("PUBLIC_URL")
+PUBLIC_URL = os.getenv("PUBLIC_URL", "")
 if not PUBLIC_URL and os.getenv("RAILWAY_PUBLIC_DOMAIN"):
     PUBLIC_URL = f"https://{os.getenv('RAILWAY_PUBLIC_DOMAIN')}"
 if PUBLIC_URL:
@@ -42,6 +43,8 @@ dp = create_dispatcher()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    log.info("🔄 Запуск lifespan...")
+    
     # Создаём таблицы в БД
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -60,6 +63,7 @@ async def lifespan(app: FastAPI):
     else:
         log.info("⚠️ PUBLIC_URL не задан, webhook не установлен")
 
+    log.info("✅ Lifespan завершён, приложение готово")
     yield
 
     # Очистка при остановке
@@ -79,15 +83,21 @@ async def health():
     return {"status": "ok", "port": PORT}
 
 
+@app.get("/")
+async def root():
+    log.info("📄 Запрошена главная страница")
+    return {"message": "ShiftFlow API работает", "port": PORT}
+
+
 @app.post("/webhook")
 async def telegram_webhook(request: Request):
     secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token")
     if secret != SECRET_TOKEN:
-        log.warning(f"❌ Неверный secret_token: {secret}")
+        log.warning(f"❌ Неверный secret_token")
         raise HTTPException(status_code=403, detail="Forbidden")
     
     data = await request.json()
-    log.info(f"📩 Получен webhook: {data.get('update_id')}")
+    log.info(f"📩 Получен webhook update_id: {data.get('update_id')}")
     
     update = Update.model_validate(data, context={"bot": bot})
     await dp.feed_update(bot, update)
@@ -99,9 +109,9 @@ async def telegram_webhook(request: Request):
 app.mount("/static", StaticFiles(directory=WEBAPP_DIR), name="static")
 
 
-@app.get("/")
+@app.get("/app")
 async def index():
-    log.info("📄 Запрошена главная страница")
+    log.info("📄 Запрошена страница Mini App")
     return FileResponse(os.path.join(WEBAPP_DIR, "index.html"))
 
 
@@ -111,5 +121,6 @@ if __name__ == "__main__":
         app,
         host="0.0.0.0",
         port=PORT,
-        log_level="info"
+        log_level="info",
+        access_log=True
     )
