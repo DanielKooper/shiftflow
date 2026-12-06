@@ -1,13 +1,17 @@
 from aiogram import Router, F
 from aiogram.filters import CommandStart, CommandObject
-from aiogram.types import Message, CallbackQuery, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import Message, CallbackQuery, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from database.models import User, Team, TeamMember, ShiftType, ShiftEntry
 from datetime import date
 import secrets
+import os
 
 router = Router()
+
+# URL веб-приложения (будет заменен на Railway URL)
+WEBAPP_URL = os.getenv("WEBAPP_URL", "http://localhost:8000")
 
 # --- Вспомогательная функция для главного меню ---
 def get_main_menu_keyboard():
@@ -181,35 +185,15 @@ async def cmd_calendar(message: Message, session: AsyncSession):
         )
         return
     
-    # Открываем календарь напрямую
-    today = date.today()
-    
-    start_date = date(today.year, today.month, 1)
-    if today.month == 12:
-        end_date = date(today.year + 1, 1, 1)
-    else:
-        end_date = date(today.year, today.month + 1, 1)
-    
-    result = await session.execute(
-        select(ShiftEntry, ShiftType)
-        .join(ShiftType, ShiftEntry.shift_type_id == ShiftType.id)
-        .where(
-            ShiftEntry.user_id == user_id,
-            ShiftEntry.date >= start_date,
-            ShiftEntry.date < end_date
-        )
-    )
-    entries = result.all()
-    
-    shift_entries = {}
-    for entry, shift_type in entries:
-        shift_entries[entry.date] = shift_type.emoji
-    
-    from bot.calendar_handlers import generate_calendar_keyboard
-    keyboard = generate_calendar_keyboard(today.year, today.month, user_id, shift_entries, mode="personal")
+    # Открываем Mini App
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🚀 Открыть календарь", web_app=WebAppInfo(url=WEBAPP_URL))],
+        [InlineKeyboardButton(text="📅 Текстовый календарь", callback_data="open_calendar")]
+    ])
     
     await message.answer(
-        "📅 <b>Твой календарь смен</b>\n\nНажми на день, чтобы отметить смену:",
+        "📅 <b>Твой календарь смен</b>\n\n"
+        "Выбери режим просмотра:",
         reply_markup=keyboard,
         parse_mode="HTML"
     )

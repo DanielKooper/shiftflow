@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>ShiftFlow</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="app-container">
+        <!-- Заголовок -->
+        <header class="app-header">
+            <h1 class="app-title">📅 ShiftFlow</h1>
+            <div class="user-info" id="userInfo">Загрузка...</div>
+        </header>
+
+        <!-- Навигация между режимами -->
+        <nav class="mode-switcher">
+            <button class="mode-btn active" data-mode="personal">👤 Мой</button>
+            <button class="mode-btn" data-mode="team">👥 Команда</button>
+        </nav>
+
+        <!-- Контейнер календаря -->
+        <div class="calendar-container">
+            <!-- Навигация по месяцам -->
+            <div class="calendar-header">
+                <button class="nav-btn" id="prevMonth">◀️</button>
+                <h2 class="month-title" id="monthTitle">Декабрь 2024</h2>
+                <button class="nav-btn" id="nextMonth">▶️</button>
+            </div>
+
+            <!-- Дни недели -->
+            <div class="weekdays">
+                <div class="weekday">Пн</div>
+                <div class="weekday">Вт</div>
+                <div class="weekday">Ср</div>
+                <div class="weekday">Чт</div>
+                <div class="weekday">Пт</div>
+                <div class="weekday">Сб</div>
+                <div class="weekday">Вс</div>
+            </div>
+
+            <!-- Сетка календаря -->
+            <div class="calendar-grid" id="calendarGrid">
+                <!-- Дни будут добавлены через JavaScript -->
+            </div>
+        </div>
+
+        <!-- Легенда (для режима команды) -->
+        <div class="legend-container" id="legendContainer" style="display: none;">
+            <h3 class="legend-title">👥 Участники команды</h3>
+            <div class="legend-list" id="legendList">
+                <!-- Участники будут добавлены через JavaScript -->
+            </div>
+        </div>
+
+        <!-- Модальное окно для выбора смены -->
+        <div class="modal" id="shiftModal">
+            <div class="modal-content glass-effect">
+                <h3 class="modal-title" id="modalDate">Выбор смены</h3>
+                <div class="shift-types" id="shiftTypes">
+                    <!-- Типы смен будут добавлены через JavaScript -->
+                </div>
+                <button class="modal-close" id="closeModal">Закрыть</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>
