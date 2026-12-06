@@ -298,9 +298,12 @@ async def stats(year: int, month: int, uid: int = Depends(get_uid), s: AsyncSess
     rows = await month_rows(start, end)
     prev_rows = await month_rows(prev_start, start)
 
-    by_type, weeks = {}, [0.0] * 5
-    total_hours = work_days = rest_days = 0.0, 0, 0
+    by_type = {}
+    weeks = [0.0] * 5
     total_hours = 0.0
+    work_days = 0
+    rest_days = 0
+
     for e, t in rows:
         h = float(t.hours or 0)
         total_hours += h
@@ -308,9 +311,10 @@ async def stats(year: int, month: int, uid: int = Depends(get_uid), s: AsyncSess
             rest_days += 1
         else:
             work_days += 1
-        item = by_type.setdefault(t.id, {"id": t.id, "name": t.name, "emoji": t.emoji,
-                                        "color": t.color_hex, "hours_each": h, "count": 0, "hours": 0.0,
-                                        "is_rest": bool(t.is_rest)})
+        item = by_type.setdefault(t.id, {
+            "id": t.id, "name": t.name, "emoji": t.emoji, "color": t.color_hex,
+            "hours_each": h, "count": 0, "hours": 0.0, "is_rest": bool(t.is_rest),
+        })
         item["count"] += 1
         item["hours"] += h
         weeks[min(4, (e.date.day - 1) // 7)] += h
