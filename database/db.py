@@ -12,10 +12,12 @@ def _normalize_url(url: str) -> tuple[str, dict]:
     """
     Нормализует DATABASE_URL для asyncpg:
     1. postgres:// -> postgresql+asyncpg://
-    2. Извлекает sslmode из query-параметров
-    3. Возвращает (чистый URL, kwargs для engine)
+    2. Извлекает sslmode и channel_binding из query
+    3. Удаляет все остальные query-параметры (asyncpg их не понимает)
+    4. Возвращает (чистый URL, kwargs для engine)
     """
     connect_args = {}
+    server_settings = {}
     
     # Меняем схему на asyncpg
     if url.startswith("postgres://"):
@@ -23,28 +25,40 @@ def _normalize_url(url: str) -> tuple[str, dict]:
     elif url.startswith("postgresql://"):
         url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
     
-    # Парсим URL и извлекаем sslmode
+    # Парсим URL
     parsed = urlparse(url)
     query_params = parse_qs(parsed.query)
     
+    # Обрабатываем sslmode
     sslmode = query_params.pop("sslmode", [None])[0]
-    
-    # Если sslmode=require или prefer — включаем SSL
     if sslmode in ("require", "prefer", "verify-ca", "verify-full"):
         ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE  # Для Neon можно отключить проверку
+        ctx.check_hostname = (sslmode == "verify-full")
+        ctx.verify_mode = ssl.CERT_REQUIRED if sslmode in ("verify-ca", "verify-full") else ssl.CERT_NONE
         connect_args["ssl"] = ctx
     
-    # Пересобираем URL без sslmode
-    new_query = urlencode(query_params, doseq=True)
+    # Обрабатываем channel_binding
+    channel_binding = query_params.pop("channel_binding", [None])[0]
+    if channel_binding:
+        connect_args["channel_binding"] = channel_binding
+    
+    # Остальные параметры передаём как server_settings (PostgreSQL-специфичные)
+    # asyncpg принимает их через server_settings
+    for key, values in query_params.items():
+        if values:
+            server_settings[key] = values[0]
+    
+    if server_settings:
+        connect_args["server_settings"] = server_settings
+    
+    # Пересобираем URL БЕЗ query-параметров
     url = urlunparse((
         parsed.scheme,
         parsed.netloc,
         parsed.path,
-        parsed.params,
-        new_query,
-        parsed.fragment
+        "",  # params
+        "",  # query — очищаем
+        ""   # fragment
     ))
     
     return url, connect_args
