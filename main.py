@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import logging
 import os
@@ -14,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 
 from api.routes import router as api_router
 from bot.core import create_bot, create_dispatcher
+from bot.reminders import reminder_loop
 from database.db import init_db
 
 load_dotenv()
@@ -36,10 +38,12 @@ SECRET = hashlib.sha256(f"shiftflow:{BOT_TOKEN}".encode()).hexdigest()
 
 bot = create_bot()
 dp = create_dispatcher()
+reminder_task: asyncio.Task | None = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global reminder_task
     log.info(f"🔌 PORT={PORT} | PUBLIC_URL={PUBLIC_URL or 'не задан'}")
     log.info(f"📁 webapp: {os.listdir(WEBAPP_DIR) if os.path.isdir(WEBAPP_DIR) else 'НЕ НАЙДЕНА'}")
 
@@ -57,8 +61,12 @@ async def lifespan(app: FastAPI):
     else:
         log.info("⚠️ PUBLIC_URL нет — бот не будет получать сообщения")
 
+    reminder_task = asyncio.create_task(reminder_loop(bot))
+
     yield
 
+    if reminder_task:
+        reminder_task.cancel()
     try:
         await bot.delete_webhook()
         await bot.session.close()
@@ -88,7 +96,6 @@ async def webhook(request: Request):
     if request.headers.get("X-Telegram-Bot-Api-Secret-Token") != SECRET:
         log.warning("❌ Неверный secret_token")
         raise HTTPException(403, "Forbidden")
-
     data = await request.json()
     try:
         update = Update.model_validate(data, context={"bot": bot})
@@ -98,7 +105,6 @@ async def webhook(request: Request):
     return JSONResponse({"ok": True})
 
 
-# статика: /static/style.css -> webapp/style.css
 app.mount("/static", StaticFiles(directory=WEBAPP_DIR), name="static")
 
 

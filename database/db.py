@@ -11,7 +11,6 @@ load_dotenv()
 
 
 def _prepare(url: str):
-    """Готовит URL для asyncpg: меняет схему, вынимает sslmode/channel_binding."""
     if url.startswith("postgres://"):
         url = url.replace("postgres://", "postgresql+asyncpg://", 1)
     elif url.startswith("postgresql://"):
@@ -22,7 +21,7 @@ def _prepare(url: str):
     connect_args = {}
 
     sslmode = params.pop("sslmode", [None])[0]
-    params.pop("channel_binding", None)  # asyncpg не поддерживает, просто убираем
+    params.pop("channel_binding", None)
 
     if sslmode in ("require", "prefer", "verify-ca", "verify-full"):
         ctx = ssl.create_default_context()
@@ -30,8 +29,8 @@ def _prepare(url: str):
         ctx.verify_mode = ssl.CERT_NONE
         connect_args["ssl"] = ctx
 
-    clean_url = urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
-    return clean_url, connect_args
+    clean = urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
+    return clean, connect_args
 
 
 RAW_URL = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./shiftflow.db")
@@ -40,8 +39,8 @@ IS_SQLITE = RAW_URL.startswith("sqlite")
 if IS_SQLITE:
     engine = create_async_engine(RAW_URL, echo=False)
 else:
-    url, cargs = _prepare(RAW_URL)
-    engine = create_async_engine(url, echo=False, pool_pre_ping=True, connect_args=cargs)
+    _url, _cargs = _prepare(RAW_URL)
+    engine = create_async_engine(_url, echo=False, pool_pre_ping=True, connect_args=_cargs)
 
 async_session = async_sessionmaker(engine, expire_on_commit=False)
 
@@ -51,21 +50,41 @@ class Base(DeclarativeBase):
 
 
 async def init_db():
-    """Создаёт таблицы и добавляет недостающие колонки."""
-    from database import models  # noqa: F401  (регистрируем модели)
+    """Создаёт таблицы и добавляет недостающие колонки без внешних миграций."""
+    from database import models  # noqa: F401
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
-        def get_cols(sync_conn):
+        def existing_cols(sync_conn):
             insp = inspect(sync_conn)
             out = {}
-            for t in ("users", "teams", "team_members", "shift_types", "shift_entries"):
+            for t in ("users", "teams", "team_members", "shift_types", "shift_entries", "patterns"):
                 if insp.has_table(t):
                     out[t] = [c["name"] for c in insp.get_columns(t)]
             return out
 
-        existing = await conn.run_sync(get_cols)
+        cols = await conn.run_sync(existing_cols)
+        boolean_false = "0" if IS_SQLITE else "FALSE"
 
-        if "users" in existing and "first_name" not in existing["users"]:
-            await conn.execute(text("ALTER TABLE users ADD COLUMN first_name VARCHAR"))
+        wanted = {
+            "users": [
+                ("first_name", "VARCHAR"),
+                ("week_start", "INTEGER DEFAULT 1"),
+                ("reminder_enabled", f"BOOLEAN DEFAULT {boolean_false}"),
+                ("reminder_time", "VARCHAR DEFAULT '20:00'"),
+                ("last_reminded_on", "DATE"),
+            ],
+            "shift_types": [
+                ("hours", "FLOAT DEFAULT 0"),
+                ("is_rest", f"BOOLEAN DEFAULT {boolean_false}"),
+                ("start_time", "VARCHAR"),
+            ],
+        }
+
+        for table, items in wanted.items():
+            if table not in cols:
+                continue
+            for name, ddl in items:
+                if name not in cols[table]:
+                    await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))

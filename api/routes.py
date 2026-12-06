@@ -1,4 +1,5 @@
-from datetime import date
+import json
+from datetime import date, timedelta
 from typing import Optional, List
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -6,8 +7,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import tzones
 from database.db import async_session
-from database.models import User, ShiftType, ShiftEntry, Team, TeamMember
+from database.models import User, ShiftType, ShiftEntry, Team, TeamMember, Pattern
 from api.auth import get_uid
 
 router = APIRouter(prefix="/api")
@@ -35,12 +37,18 @@ class TypeIn(BaseModel):
     name: str = Field(min_length=1, max_length=30)
     emoji: str = Field(default="🟦", max_length=8)
     color_hex: str = Field(default="#3b82f6", max_length=9)
+    hours: float = Field(default=0, ge=0, le=24)
+    is_rest: bool = False
+    start_time: Optional[str] = Field(default=None, max_length=5)
 
 
 class TypePatch(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=30)
     emoji: Optional[str] = Field(default=None, max_length=8)
     color_hex: Optional[str] = Field(default=None, max_length=9)
+    hours: Optional[float] = Field(default=None, ge=0, le=24)
+    is_rest: Optional[bool] = None
+    start_time: Optional[str] = Field(default=None, max_length=5)
 
 
 class BulkItem(BaseModel):
@@ -52,6 +60,25 @@ class BulkItem(BaseModel):
 
 class BulkIn(BaseModel):
     items: List[BulkItem] = Field(default_factory=list, max_length=400)
+
+
+class SettingsPatch(BaseModel):
+    timezone: Optional[str] = None
+    week_start: Optional[int] = Field(default=None, ge=0, le=1)
+    reminder_enabled: Optional[bool] = None
+    reminder_time: Optional[str] = Field(default=None, max_length=5)
+
+
+class PatternIn(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    cycle: List[int] = Field(min_length=1, max_length=31)
+    months: int = Field(default=1, ge=1, le=12)
+
+
+class PatternApply(BaseModel):
+    start: str
+    months: int = Field(default=1, ge=1, le=12)
+    overwrite: bool = True
 
 
 def bounds(y: int, m: int):
@@ -67,6 +94,22 @@ def safe_date(y: int, m: int, d: int) -> date:
         raise HTTPException(400, "Некорректная дата")
 
 
+def type_dto(t: ShiftType):
+    return {
+        "id": t.id, "name": t.name, "emoji": t.emoji, "color_hex": t.color_hex,
+        "hours": float(t.hours or 0), "is_rest": bool(t.is_rest), "start_time": t.start_time,
+    }
+
+
+async def get_user(s: AsyncSession, uid: int) -> User:
+    u = (await s.execute(select(User).where(User.tg_id == uid))).scalar_one_or_none()
+    if not u:
+        u = User(tg_id=uid, timezone="UTC", week_start=1, reminder_enabled=False, reminder_time="20:00")
+        s.add(u)
+        await s.commit()
+    return u
+
+
 async def own_type(s: AsyncSession, uid: int, tid: int) -> ShiftType:
     t = (await s.execute(
         select(ShiftType).where(ShiftType.id == tid, ShiftType.user_id == uid)
@@ -78,12 +121,50 @@ async def own_type(s: AsyncSession, uid: int, tid: int) -> ShiftType:
 
 @router.get("/me")
 async def me(uid: int = Depends(get_uid), s: AsyncSession = Depends(get_session)):
-    u = (await s.execute(select(User).where(User.tg_id == uid))).scalar_one_or_none()
-    if not u:
-        u = User(tg_id=uid)
-        s.add(u)
-        await s.commit()
+    u = await get_user(s, uid)
     return {"id": u.tg_id, "username": u.username, "first_name": u.first_name}
+
+
+@router.get("/settings")
+async def get_settings(uid: int = Depends(get_uid), s: AsyncSession = Depends(get_session)):
+    u = await get_user(s, uid)
+    tz = u.timezone or "UTC"
+    return {
+        "timezone": tz,
+        "timezone_label": tzones.label(tz),
+        "utc_offset": tzones.offset(tz),
+        "local_time": tzones.now(tz).strftime("%H:%M"),
+        "week_start": u.week_start if u.week_start is not None else 1,
+        "reminder_enabled": bool(u.reminder_enabled),
+        "reminder_time": u.reminder_time or "20:00",
+    }
+
+
+@router.patch("/settings")
+async def patch_settings(p: SettingsPatch, uid: int = Depends(get_uid), s: AsyncSession = Depends(get_session)):
+    u = await get_user(s, uid)
+    if p.timezone is not None:
+        if not tzones.valid(p.timezone):
+            raise HTTPException(400, "Неизвестный часовой пояс")
+        u.timezone = p.timezone
+    if p.week_start is not None:
+        u.week_start = p.week_start
+    if p.reminder_enabled is not None:
+        u.reminder_enabled = p.reminder_enabled
+        if p.reminder_enabled:
+            u.last_reminded_on = None
+    if p.reminder_time is not None:
+        if not tzones.hhmm_ok(p.reminder_time):
+            raise HTTPException(400, "Время в формате ЧЧ:ММ")
+        u.reminder_time = p.reminder_time
+        u.last_reminded_on = None
+    await s.commit()
+    return await get_settings(uid, s)
+
+
+@router.get("/timezones")
+async def timezones():
+    return [{"id": z, "label": title, "offset": tzones.offset(z)} for z, title in tzones.ZONES]
 
 
 @router.get("/teams")
@@ -97,15 +178,17 @@ async def teams(uid: int = Depends(get_uid), s: AsyncSession = Depends(get_sessi
 @router.get("/shift-types")
 async def shift_types(uid: int = Depends(get_uid), s: AsyncSession = Depends(get_session)):
     res = await s.execute(select(ShiftType).where(ShiftType.user_id == uid).order_by(ShiftType.id))
-    return [{"id": t.id, "name": t.name, "emoji": t.emoji, "color_hex": t.color_hex} for t in res.scalars().all()]
+    return [type_dto(t) for t in res.scalars().all()]
 
 
 @router.post("/shift-types")
 async def create_type(p: TypeIn, uid: int = Depends(get_uid), s: AsyncSession = Depends(get_session)):
-    t = ShiftType(user_id=uid, name=p.name.strip(), emoji=p.emoji, color_hex=p.color_hex)
+    await get_user(s, uid)
+    t = ShiftType(user_id=uid, name=p.name.strip(), emoji=p.emoji, color_hex=p.color_hex,
+                  hours=p.hours, is_rest=p.is_rest or p.hours == 0, start_time=p.start_time or None)
     s.add(t)
     await s.commit()
-    return {"id": t.id, "name": t.name, "emoji": t.emoji, "color_hex": t.color_hex}
+    return type_dto(t)
 
 
 @router.patch("/shift-types/{tid}")
@@ -117,8 +200,14 @@ async def update_type(tid: int, p: TypePatch, uid: int = Depends(get_uid), s: As
         t.emoji = p.emoji
     if p.color_hex is not None:
         t.color_hex = p.color_hex
+    if p.hours is not None:
+        t.hours = p.hours
+    if p.is_rest is not None:
+        t.is_rest = p.is_rest
+    if p.start_time is not None:
+        t.start_time = p.start_time or None
     await s.commit()
-    return {"id": t.id, "name": t.name, "emoji": t.emoji, "color_hex": t.color_hex}
+    return type_dto(t)
 
 
 @router.delete("/shift-types/{tid}")
@@ -144,18 +233,21 @@ async def calendar(
             .where(ShiftEntry.user_id == uid, ShiftEntry.date >= start, ShiftEntry.date < end)
         )
         shifts = {
-            e.date.isoformat(): {"emoji": t.emoji, "name": t.name, "color": t.color_hex, "type_id": t.id}
+            e.date.isoformat(): {
+                "emoji": t.emoji, "name": t.name, "color": t.color_hex, "type_id": t.id,
+                "hours": float(t.hours or 0), "is_rest": bool(t.is_rest), "start_time": t.start_time,
+            }
             for e, t in res.all()
         }
         return {"mode": "personal", "shifts": shifts, "legend": [], "members": []}
 
-    teams = (await s.execute(
+    tms = (await s.execute(
         select(Team).join(TeamMember, Team.id == TeamMember.team_id).where(TeamMember.user_id == uid)
     )).scalars().all()
-    if not teams:
+    if not tms:
         return {"mode": "team", "shifts": {}, "legend": [], "team": None, "members": []}
 
-    team = next((t for t in teams if t.id == team_id), teams[0])
+    team = next((t for t in tms if t.id == team_id), tms[0])
     people = (await s.execute(
         select(User).join(TeamMember, User.tg_id == TeamMember.user_id).where(TeamMember.team_id == team.id)
     )).scalars().all()
@@ -172,10 +264,10 @@ async def calendar(
     shifts, legend = {}, {}
     for e, t, u in res.all():
         k = e.date.isoformat()
-        label = ("Ты" if u.tg_id == uid else (u.first_name or u.username or str(u.tg_id)))
+        label = "Ты" if u.tg_id == uid else (u.first_name or u.username or str(u.tg_id))
         shifts.setdefault(k, []).append({
-            "emoji": t.emoji, "color": t.color_hex, "name": t.name,
-            "type_id": t.id, "user": label, "user_id": u.tg_id,
+            "emoji": t.emoji, "color": t.color_hex, "name": t.name, "type_id": t.id,
+            "hours": float(t.hours or 0), "user": label, "user_id": u.tg_id,
         })
         legend.setdefault(label, set()).add(f"{t.emoji} {t.name}")
 
@@ -183,11 +275,60 @@ async def calendar(
                 "username": p.username} for p in people]
 
     return {
-        "mode": "team",
-        "shifts": shifts,
+        "mode": "team", "shifts": shifts,
         "legend": [{"username": k, "shifts": sorted(v)} for k, v in legend.items()],
-        "team": {"id": team.id, "name": team.name},
-        "members": members,
+        "team": {"id": team.id, "name": team.name}, "members": members,
+    }
+
+
+@router.get("/stats")
+async def stats(year: int, month: int, uid: int = Depends(get_uid), s: AsyncSession = Depends(get_session)):
+    start, end = bounds(year, month)
+    prev_start = date(start.year - 1, 12, 1) if month == 1 else date(year, month - 1, 1)
+
+    async def month_rows(a: date, b: date):
+        res = await s.execute(
+            select(ShiftEntry, ShiftType)
+            .join(ShiftType, ShiftEntry.shift_type_id == ShiftType.id)
+            .where(ShiftEntry.user_id == uid, ShiftEntry.date >= a, ShiftEntry.date < b)
+            .order_by(ShiftEntry.date)
+        )
+        return res.all()
+
+    rows = await month_rows(start, end)
+    prev_rows = await month_rows(prev_start, start)
+
+    by_type, weeks = {}, [0.0] * 5
+    total_hours = work_days = rest_days = 0.0, 0, 0
+    total_hours = 0.0
+    for e, t in rows:
+        h = float(t.hours or 0)
+        total_hours += h
+        if t.is_rest:
+            rest_days += 1
+        else:
+            work_days += 1
+        item = by_type.setdefault(t.id, {"id": t.id, "name": t.name, "emoji": t.emoji,
+                                        "color": t.color_hex, "hours_each": h, "count": 0, "hours": 0.0,
+                                        "is_rest": bool(t.is_rest)})
+        item["count"] += 1
+        item["hours"] += h
+        weeks[min(4, (e.date.day - 1) // 7)] += h
+
+    prev_hours = sum(float(t.hours or 0) for _, t in prev_rows)
+    shifts = len(rows)
+
+    return {
+        "year": year, "month": month,
+        "total_hours": round(total_hours, 2),
+        "prev_hours": round(prev_hours, 2),
+        "delta_hours": round(total_hours - prev_hours, 2),
+        "shifts": shifts,
+        "work_days": work_days,
+        "rest_days": rest_days,
+        "avg_hours": round(total_hours / shifts, 2) if shifts else 0,
+        "by_type": sorted(by_type.values(), key=lambda x: -x["hours"]),
+        "weeks": [round(w, 2) for w in weeks],
     }
 
 
@@ -219,10 +360,8 @@ async def del_shift(p: DelShift, uid: int = Depends(get_uid), s: AsyncSession = 
 async def bulk_shifts(p: BulkIn, uid: int = Depends(get_uid), s: AsyncSession = Depends(get_session)):
     if not p.items:
         return {"success": True, "count": 0}
-
     allowed = {t.id for t in (await s.execute(select(ShiftType).where(ShiftType.user_id == uid))).scalars().all()}
     dates = [safe_date(i.year, i.month, i.day) for i in p.items]
-
     existing = (await s.execute(
         select(ShiftEntry).where(ShiftEntry.user_id == uid, ShiftEntry.date.in_(dates))
     )).scalars().all()
@@ -242,6 +381,88 @@ async def bulk_shifts(p: BulkIn, uid: int = Depends(get_uid), s: AsyncSession = 
             e = ShiftEntry(user_id=uid, date=d, shift_type_id=tid)
             s.add(e)
             by_date[d] = e
-
     await s.commit()
     return {"success": True, "count": len(p.items)}
+
+
+@router.get("/patterns")
+async def patterns(uid: int = Depends(get_uid), s: AsyncSession = Depends(get_session)):
+    res = await s.execute(select(Pattern).where(Pattern.user_id == uid).order_by(Pattern.id))
+    out = []
+    for p in res.scalars().all():
+        try:
+            cycle = json.loads(p.cycle)
+        except Exception:
+            cycle = []
+        out.append({"id": p.id, "name": p.name, "cycle": cycle, "months": p.months or 1})
+    return out
+
+
+@router.post("/patterns")
+async def create_pattern(p: PatternIn, uid: int = Depends(get_uid), s: AsyncSession = Depends(get_session)):
+    allowed = {t.id for t in (await s.execute(select(ShiftType).where(ShiftType.user_id == uid))).scalars().all()}
+    if any(c not in allowed for c in p.cycle):
+        raise HTTPException(400, "В цикле есть чужой тип смены")
+    obj = Pattern(user_id=uid, name=p.name.strip(), cycle=json.dumps(p.cycle), months=p.months)
+    s.add(obj)
+    await s.commit()
+    return {"id": obj.id, "name": obj.name, "cycle": p.cycle, "months": obj.months}
+
+
+@router.delete("/patterns/{pid}")
+async def delete_pattern(pid: int, uid: int = Depends(get_uid), s: AsyncSession = Depends(get_session)):
+    p = (await s.execute(select(Pattern).where(Pattern.id == pid, Pattern.user_id == uid))).scalar_one_or_none()
+    if not p:
+        raise HTTPException(404, "Паттерн не найден")
+    await s.delete(p)
+    await s.commit()
+    return {"success": True}
+
+
+@router.post("/patterns/{pid}/apply")
+async def apply_pattern(pid: int, p: PatternApply, uid: int = Depends(get_uid), s: AsyncSession = Depends(get_session)):
+    obj = (await s.execute(select(Pattern).where(Pattern.id == pid, Pattern.user_id == uid))).scalar_one_or_none()
+    if not obj:
+        raise HTTPException(404, "Паттерн не найден")
+    try:
+        cycle = json.loads(obj.cycle)
+        start = date.fromisoformat(p.start)
+    except Exception:
+        raise HTTPException(400, "Некорректные данные")
+    if not cycle:
+        raise HTTPException(400, "Пустой цикл")
+
+    types = {t.id: t for t in (await s.execute(select(ShiftType).where(ShiftType.user_id == uid))).scalars().all()}
+    if any(c not in types for c in cycle):
+        raise HTTPException(400, "Типы смен изменились — пересобери паттерн")
+
+    end = date(start.year + (start.month - 1 + p.months) // 12,
+               (start.month - 1 + p.months) % 12 + 1, 1)
+    days = []
+    d = start
+    while d < end and len(days) < 400:
+        days.append(d)
+        d += timedelta(days=1)
+
+    existing = (await s.execute(
+        select(ShiftEntry).where(ShiftEntry.user_id == uid, ShiftEntry.date.in_(days))
+    )).scalars().all()
+    by_date = {e.date: e for e in existing}
+
+    written = 0
+    hours = 0.0
+    for i, d in enumerate(days):
+        tid = cycle[i % len(cycle)]
+        if d in by_date:
+            if not p.overwrite:
+                continue
+            by_date[d].shift_type_id = tid
+        else:
+            e = ShiftEntry(user_id=uid, date=d, shift_type_id=tid)
+            s.add(e)
+            by_date[d] = e
+        written += 1
+        hours += float(types[tid].hours or 0)
+
+    await s.commit()
+    return {"success": True, "count": written, "hours": round(hours, 2)}
