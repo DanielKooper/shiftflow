@@ -8,53 +8,39 @@ from urllib.parse import parse_qsl
 
 from fastapi import Header, HTTPException, Query
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DEV_MODE = os.getenv("DEV_MODE", "false").lower() == "true"
-MAX_AUTH_AGE = 60 * 60 * 24  # 24 часа
+MAX_AGE = 86400
 
 
-def validate_init_data(init_data: str) -> dict:
-    """Проверка подписи Telegram WebApp initData."""
-    if not BOT_TOKEN:
-        raise HTTPException(status_code=500, detail="BOT_TOKEN не настроен")
+def validate(init_data: str) -> dict:
+    pairs = dict(parse_qsl(init_data, keep_blank_values=True))
+    received = pairs.pop("hash", None)
+    if not received:
+        raise HTTPException(401, "Нет подписи")
 
-    try:
-        pairs = dict(parse_qsl(init_data, keep_blank_values=True))
-    except Exception:
-        raise HTTPException(status_code=401, detail="Некорректный initData")
+    check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+    secret = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
+    calc = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
 
-    received_hash = pairs.pop("hash", None)
-    if not received_hash:
-        raise HTTPException(status_code=401, detail="Нет подписи initData")
+    if not hmac.compare_digest(calc, received):
+        raise HTTPException(401, "Неверная подпись")
 
-    data_check_string = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
-    secret_key = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
-    calculated_hash = hmac.new(secret_key, data_check_string.encode(), hashlib.sha256).hexdigest()
-
-    if not hmac.compare_digest(calculated_hash, received_hash):
-        raise HTTPException(status_code=401, detail="Неверная подпись initData")
-
-    auth_date = int(pairs.get("auth_date", 0))
-    if time.time() - auth_date > MAX_AUTH_AGE:
-        raise HTTPException(status_code=401, detail="initData устарел, открой приложение заново")
+    if time.time() - int(pairs.get("auth_date", 0)) > MAX_AGE:
+        raise HTTPException(401, "Устарело, открой заново")
 
     return json.loads(pairs.get("user", "{}"))
 
 
-async def get_current_user_id(
+async def get_uid(
     x_telegram_init_data: Optional[str] = Header(default=None),
     user_id: Optional[int] = Query(default=None),
 ) -> int:
-    """Возвращает проверенный Telegram ID пользователя."""
     if x_telegram_init_data:
-        user = validate_init_data(x_telegram_init_data)
-        uid = user.get("id")
-        if not uid:
-            raise HTTPException(status_code=401, detail="Нет user.id в initData")
-        return int(uid)
-
-    # Локальная отладка в браузере (без Telegram)
+        user = validate(x_telegram_init_data)
+        if not user.get("id"):
+            raise HTTPException(401, "Нет user.id")
+        return int(user["id"])
     if DEV_MODE and user_id:
         return int(user_id)
-
-    raise HTTPException(status_code=401, detail="Открой приложение через Telegram")
+    raise HTTPException(401, "Открой через Telegram")

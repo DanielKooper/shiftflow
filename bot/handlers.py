@@ -1,139 +1,153 @@
-import os
 import secrets
-from datetime import date
 
 from aiogram import Router, F
 from aiogram.filters import CommandStart, CommandObject
-from aiogram.types import (
-    Message, CallbackQuery, ReplyKeyboardMarkup, KeyboardButton,
-    InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
-)
-from sqlalchemy.ext.asyncio import AsyncSession
+from aiogram.types import Message, CallbackQuery, InlineKeyboardButton
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from database.models import User, Team, TeamMember, ShiftType, ShiftEntry
+from database.models import User, Team, TeamMember, ShiftType
+from bot.keyboards import (
+    main_menu, calendar_menu, inline, get_webapp_url,
+    BTN_CALENDAR, BTN_TEAMS, BTN_SETTINGS, BTN_HELP,
+)
 
 router = Router()
 
 
-def get_webapp_url() -> str | None:
-    url = os.getenv("PUBLIC_URL")
-    if not url and os.getenv("RAILWAY_PUBLIC_DOMAIN"):
-        url = f"https://{os.getenv('RAILWAY_PUBLIC_DOMAIN')}"
-    if url and url.startswith("https://"):
-        return url.rstrip("/")
-    return None
-
-
-def get_main_menu_keyboard():
-    return ReplyKeyboardMarkup(
-        keyboard=[
-            [KeyboardButton(text="📅 Мой календарь"), KeyboardButton(text="👥 Мои команды")],
-            [KeyboardButton(text="⚙️ Настройки"), KeyboardButton(text="❓ Помощь")]
-        ],
-        resize_keyboard=True,
-        input_field_placeholder="Выберите действие..."
-    )
+async def ensure_user(session: AsyncSession, tg_user) -> User:
+    user = (await session.execute(select(User).where(User.tg_id == tg_user.id))).scalar_one_or_none()
+    if not user:
+        user = User(tg_id=tg_user.id, username=tg_user.username, first_name=tg_user.first_name)
+        session.add(user)
+        await session.commit()
+    else:
+        user.username = tg_user.username
+        user.first_name = tg_user.first_name
+        await session.commit()
+    return user
 
 
 @router.message(CommandStart())
 async def cmd_start(message: Message, command: CommandObject, session: AsyncSession):
-    user_id = message.from_user.id
-    result = await session.execute(select(User).where(User.tg_id == user_id))
-    user = result.scalar_one_or_none()
-
-    if not user:
-        session.add(User(
-            tg_id=user_id,
-            username=message.from_user.username,
-            first_name=message.from_user.first_name
-        ))
-        await session.commit()
-        welcome_text = "👋 Привет! Я ShiftFlow. Твой личный и командный календарь смен."
-    else:
-        user.username = message.from_user.username
-        user.first_name = message.from_user.first_name
-        await session.commit()
-        welcome_text = "👋 С возвращением в ShiftFlow!"
+    await ensure_user(session, message.from_user)
 
     if command.args and command.args.startswith("join_"):
-        await handle_team_invite(message, user_id, command.args.replace("join_", ""), session)
-    else:
-        await message.answer(welcome_text, reply_markup=get_main_menu_keyboard())
+        await handle_invite(message, command.args[5:], session)
+        return
 
-
-@router.message(F.text == "👥 Мои команды")
-async def cmd_my_teams(message: Message, session: AsyncSession):
-    await message.answer(**await build_teams_payload(message.from_user.id, session))
-
-
-async def build_teams_payload(user_id: int, session: AsyncSession):
-    result = await session.execute(
-        select(Team).join(TeamMember, Team.id == TeamMember.team_id).where(TeamMember.user_id == user_id)
+    await message.answer(
+        "👋 Привет! Я <b>ShiftFlow</b> — календарь смен для тебя и твоей команды.",
+        reply_markup=main_menu(),
     )
-    teams = result.scalars().all()
+
+
+async def handle_invite(message: Message, code: str, session: AsyncSession):
+    team = (await session.execute(select(Team).where(Team.invite_code == code))).scalar_one_or_none()
+    if not team:
+        await message.answer("❌ Ссылка недействительна или устарела.", reply_markup=main_menu())
+        return
+
+    exists = (await session.execute(
+        select(TeamMember).where(TeamMember.team_id == team.id, TeamMember.user_id == message.from_user.id)
+    )).scalar_one_or_none()
+
+    if exists:
+        await message.answer(f"ℹ️ Ты уже в команде «{team.name}».", reply_markup=main_menu())
+        return
+
+    session.add(TeamMember(team_id=team.id, user_id=message.from_user.id, role="member"))
+    await session.commit()
+    await message.answer(f"🎉 Ты добавлен в команду «{team.name}»!", reply_markup=main_menu())
+
+
+# ---------- КАЛЕНДАРЬ ----------
+
+@router.message(F.text == BTN_CALENDAR)
+async def show_calendar_menu(message: Message, session: AsyncSession):
+    await ensure_user(session, message.from_user)
+    types = (await session.execute(
+        select(ShiftType).where(ShiftType.user_id == message.from_user.id)
+    )).scalars().all()
+
+    if not types:
+        await message.answer(
+            "📅 Сначала создай хотя бы один <b>тип смены</b> (например «День» или «Ночь»).",
+            reply_markup=inline([[InlineKeyboardButton(text="➕ Создать тип смены", callback_data="shift_create")]]),
+        )
+        return
+
+    await message.answer("📅 <b>Твой календарь смен</b>\n\nВыбери режим:", reply_markup=calendar_menu())
+
+
+# ---------- КОМАНДЫ ----------
+
+async def teams_payload(user_id: int, session: AsyncSession):
+    teams = (await session.execute(
+        select(Team).join(TeamMember, Team.id == TeamMember.team_id).where(TeamMember.user_id == user_id)
+    )).scalars().all()
 
     if not teams:
-        keyboard = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="➕ Создать первую команду", callback_data="team_create")]
-        ])
         return {
-            "text": "📭 У тебя пока нет команд.\n\nСоздай команду, чтобы вести общий календарь смен с друзьями или коллегами!",
-            "reply_markup": keyboard
+            "text": "📭 У тебя пока нет команд.\n\nСоздай команду, чтобы вести общий календарь!",
+            "reply_markup": inline([[InlineKeyboardButton(text="➕ Создать команду", callback_data="team_create")]]),
         }
 
     rows = [
         [InlineKeyboardButton(
-            text=f"{'🔗' if t.owner_id == user_id else '👁'} {t.name}",
-            callback_data=f"team_info_{t.id}"
+            text=f"{'🔗' if t.owner_id == user_id else '👥'} {t.name}",
+            callback_data=f"team_info_{t.id}",
         )] for t in teams
     ]
     rows.append([InlineKeyboardButton(text="➕ Создать новую команду", callback_data="team_create")])
-    return {
-        "text": "📋 <b>Твои команды:</b>",
-        "reply_markup": InlineKeyboardMarkup(inline_keyboard=rows),
-        "parse_mode": "HTML"
-    }
+    return {"text": "📋 <b>Твои команды:</b>", "reply_markup": inline(rows)}
 
 
-@router.callback_query(F.data == "team_create")
-async def cb_create_team(callback: CallbackQuery, session: AsyncSession):
-    user_id = callback.from_user.id
-    team_name = f"Команда {callback.from_user.username or user_id}"
-    invite_code = secrets.token_urlsafe(12)
-
-    team = Team(name=team_name, owner_id=user_id, invite_code=invite_code)
-    session.add(team)
-    await session.flush()
-    session.add(TeamMember(team_id=team.id, user_id=user_id, role="owner"))
-    await session.commit()
-
-    bot_username = (await callback.bot.me()).username
-    invite_link = f"https://t.me/{bot_username}?start=join_{invite_code}"
-
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📤 Поделиться ссылкой", url=f"https://t.me/share/url?url={invite_link}&text=Присоединяйся к моему календарю смен!")],
-        [InlineKeyboardButton(text="🔙 Назад к командам", callback_data="teams_list")]
-    ])
-
-    await callback.message.edit_text(
-        f"✅ Команда '<b>{team_name}</b>' создана!\n\n"
-        f"🔗 Ссылка для приглашения (нажми, чтобы скопировать):\n<code>{invite_link}</code>",
-        reply_markup=keyboard, parse_mode="HTML"
-    )
-    await callback.answer()
+@router.message(F.text == BTN_TEAMS)
+async def show_teams(message: Message, session: AsyncSession):
+    await ensure_user(session, message.from_user)
+    await message.answer(**await teams_payload(message.from_user.id, session))
 
 
 @router.callback_query(F.data == "teams_list")
 async def cb_teams_list(callback: CallbackQuery, session: AsyncSession):
-    payload = await build_teams_payload(callback.from_user.id, session)
-    await callback.message.edit_text(**payload)
+    await callback.message.edit_text(**await teams_payload(callback.from_user.id, session))
+    await callback.answer()
+
+
+@router.callback_query(F.data == "team_create")
+async def cb_team_create(callback: CallbackQuery, session: AsyncSession):
+    uid = callback.from_user.id
+    await ensure_user(session, callback.from_user)
+
+    name = f"Команда {callback.from_user.first_name or uid}"
+    code = secrets.token_urlsafe(10)
+
+    team = Team(name=name, owner_id=uid, invite_code=code)
+    session.add(team)
+    await session.flush()
+    session.add(TeamMember(team_id=team.id, user_id=uid, role="owner"))
+    await session.commit()
+
+    me = await callback.bot.me()
+    link = f"https://t.me/{me.username}?start=join_{code}"
+
+    await callback.message.edit_text(
+        f"✅ Команда «<b>{name}</b>» создана!\n\n"
+        f"🔗 Ссылка (нажми, чтобы скопировать):\n<code>{link}</code>",
+        reply_markup=inline([
+            [InlineKeyboardButton(text="📤 Поделиться", url=f"https://t.me/share/url?url={link}")],
+            [InlineKeyboardButton(text="🔙 Назад", callback_data="teams_list")],
+        ]),
+    )
     await callback.answer()
 
 
 @router.callback_query(F.data.startswith("team_info_"))
 async def cb_team_info(callback: CallbackQuery, session: AsyncSession):
     team_id = int(callback.data.split("_")[2])
+    uid = callback.from_user.id
+
     team = (await session.execute(select(Team).where(Team.id == team_id))).scalar_one_or_none()
     if not team:
         await callback.answer("Команда не найдена", show_alert=True)
@@ -145,87 +159,37 @@ async def cb_team_info(callback: CallbackQuery, session: AsyncSession):
 
     text = f"👥 <b>{team.name}</b>\n\nУчастники ({len(members)}):\n"
     for m in members:
-        text += f"• @{m.username}" if m.username else f"• {m.first_name or m.tg_id}"
-        text += "\n"
+        text += f"• @{m.username}\n" if m.username else f"• {m.first_name or m.tg_id}\n"
 
     rows = []
-    if team.owner_id == callback.from_user.id:
-        bot_username = (await callback.bot.me()).username
-        link = f"https://t.me/{bot_username}?start=join_{team.invite_code}"
+    if team.owner_id == uid:
+        me = await callback.bot.me()
+        link = f"https://t.me/{me.username}?start=join_{team.invite_code}"
         text += f"\n🔗 <code>{link}</code>"
         rows.append([InlineKeyboardButton(text="📤 Поделиться", url=f"https://t.me/share/url?url={link}")])
     rows.append([InlineKeyboardButton(text="🔙 Назад", callback_data="teams_list")])
 
-    await callback.message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="HTML")
+    await callback.message.edit_text(text, reply_markup=inline(rows))
     await callback.answer()
 
 
-async def handle_team_invite(message: Message, user_id: int, invite_code: str, session: AsyncSession):
-    team = (await session.execute(select(Team).where(Team.invite_code == invite_code))).scalar_one_or_none()
-    if not team:
-        await message.answer("❌ Ссылка недействительна или устарела.", reply_markup=get_main_menu_keyboard())
-        return
+# ---------- НАСТРОЙКИ / ПОМОЩЬ ----------
 
-    exists = (await session.execute(
-        select(TeamMember).where(TeamMember.team_id == team.id, TeamMember.user_id == user_id)
-    )).scalar_one_or_none()
-
-    if exists:
-        await message.answer(f"ℹ️ Ты уже состоишь в команде '<b>{team.name}</b>'.",
-                             reply_markup=get_main_menu_keyboard(), parse_mode="HTML")
-        return
-
-    session.add(TeamMember(team_id=team.id, user_id=user_id, role="member"))
-    await session.commit()
-    await message.answer(
-        f"🎉 Ты добавлен в общий календарь команды '<b>{team.name}</b>'!",
-        reply_markup=get_main_menu_keyboard(), parse_mode="HTML"
-    )
-
-
-@router.message(F.text == "📅 Мой календарь")
-async def cmd_calendar(message: Message, session: AsyncSession):
-    user_id = message.from_user.id
-    shift_types = (await session.execute(select(ShiftType).where(ShiftType.user_id == user_id))).scalars().all()
-
-    if not shift_types:
-        keyboard = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="➕ Создать первый тип смены", callback_data="shift_create")]
-        ])
-        await message.answer(
-            "📅 <b>Твой календарь смен</b>\n\nСначала создай хотя бы один тип смены (например, «День» или «Ночь»).",
-            reply_markup=keyboard, parse_mode="HTML"
-        )
-        return
-
-    rows = []
-    url = get_webapp_url()
-    if url:
-        rows.append([InlineKeyboardButton(text="🚀 Открыть календарь", web_app=WebAppInfo(url=url))])
-    rows.append([InlineKeyboardButton(text="📅 Календарь в чате", callback_data="open_calendar")])
-    rows.append([InlineKeyboardButton(text="🎨 Типы смен", callback_data="shifts_menu")])
-
-    await message.answer(
-        "📅 <b>Твой календарь смен</b>\n\nВыбери режим просмотра:",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="HTML"
-    )
-
-
-@router.message(F.text == "⚙️ Настройки")
-async def cmd_settings(message: Message):
+@router.message(F.text == BTN_SETTINGS)
+async def show_settings(message: Message):
     url = get_webapp_url()
     text = "⚙️ <b>Настройки</b>\n\n"
-    text += f"🌐 Mini App: {url}\n" if url else "🌐 Mini App: не настроен (задай PUBLIC_URL)\n"
+    text += f"🌐 Mini App: {url}\n" if url else "🌐 Mini App: не настроен (PUBLIC_URL)\n"
     text += "\nСкоро: часовой пояс, напоминания, автопаттерны смен."
-    await message.answer(text, parse_mode="HTML")
+    await message.answer(text)
 
 
-@router.message(F.text == "❓ Помощь")
-async def cmd_help(message: Message):
+@router.message(F.text == BTN_HELP)
+async def show_help(message: Message):
     await message.answer(
-        "ℹ️ <b>ShiftFlow</b> — календарь смен для тебя и твоей команды.\n\n"
-        "📅 <b>Мой календарь</b> — создай типы смен и отмечай даты.\n"
-        "👥 <b>Мои команды</b> — общий календарь, пригласи друзей по ссылке.\n"
-        "🚀 <b>Mini App</b> — красивый визуальный календарь внутри Telegram.",
-        parse_mode="HTML"
+        "ℹ️ <b>ShiftFlow</b>\n\n"
+        "🎨 Создай типы смен (День, Ночь, Выходной)\n"
+        "📅 Отмечай их в календаре\n"
+        "👥 Создай команду и позови друзей по ссылке\n"
+        "🚀 В Mini App — красивый визуальный календарь"
     )

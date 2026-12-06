@@ -1,5 +1,5 @@
 from datetime import date
-from typing import Optional, List
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -8,125 +8,102 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.db import async_session
 from database.models import User, ShiftType, ShiftEntry, Team, TeamMember
-from api.auth import get_current_user_id
+from api.auth import get_uid
 
 router = APIRouter(prefix="/api")
 
 
 async def get_session():
-    async with async_session() as session:
-        yield session
+    async with async_session() as s:
+        yield s
 
 
-class SetShiftRequest(BaseModel):
+class SetShift(BaseModel):
     year: int
     month: int
     day: int
     shift_type_id: int
 
 
-class DeleteShiftRequest(BaseModel):
+class DelShift(BaseModel):
     year: int
     month: int
     day: int
 
 
-def month_range(year: int, month: int):
-    if not 1 <= month <= 12:
-        raise HTTPException(status_code=400, detail="month должен быть 1..12")
-    start = date(year, month, 1)
-    end = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
-    return start, end
+def bounds(y: int, m: int):
+    if not 1 <= m <= 12:
+        raise HTTPException(400, "month 1..12")
+    return date(y, m, 1), (date(y + 1, 1, 1) if m == 12 else date(y, m + 1, 1))
 
 
 @router.get("/me")
-async def me(uid: int = Depends(get_current_user_id), session: AsyncSession = Depends(get_session)):
-    user = (await session.execute(select(User).where(User.tg_id == uid))).scalar_one_or_none()
-    if not user:
-        user = User(tg_id=uid)
-        session.add(user)
-        await session.commit()
-    return {"id": user.tg_id, "username": user.username, "timezone": user.timezone}
+async def me(uid: int = Depends(get_uid), s: AsyncSession = Depends(get_session)):
+    u = (await s.execute(select(User).where(User.tg_id == uid))).scalar_one_or_none()
+    if not u:
+        u = User(tg_id=uid)
+        s.add(u)
+        await s.commit()
+    return {"id": u.tg_id, "username": u.username}
 
 
 @router.get("/teams")
-async def teams(uid: int = Depends(get_current_user_id), session: AsyncSession = Depends(get_session)):
-    result = await session.execute(
+async def teams(uid: int = Depends(get_uid), s: AsyncSession = Depends(get_session)):
+    res = await s.execute(
         select(Team).join(TeamMember, Team.id == TeamMember.team_id).where(TeamMember.user_id == uid)
     )
-    return [{"id": t.id, "name": t.name, "is_owner": t.owner_id == uid} for t in result.scalars().all()]
+    return [{"id": t.id, "name": t.name} for t in res.scalars().all()]
 
 
 @router.get("/shift-types")
-async def shift_types(uid: int = Depends(get_current_user_id), session: AsyncSession = Depends(get_session)):
-    result = await session.execute(select(ShiftType).where(ShiftType.user_id == uid))
-    return [
-        {"id": t.id, "name": t.name, "emoji": t.emoji, "color_hex": t.color_hex}
-        for t in result.scalars().all()
-    ]
+async def shift_types(uid: int = Depends(get_uid), s: AsyncSession = Depends(get_session)):
+    res = await s.execute(select(ShiftType).where(ShiftType.user_id == uid).order_by(ShiftType.id))
+    return [{"id": t.id, "name": t.name, "emoji": t.emoji, "color_hex": t.color_hex} for t in res.scalars().all()]
 
 
 @router.get("/calendar")
 async def calendar(
-    year: int,
-    month: int,
-    mode: str = "personal",
-    team_id: Optional[int] = None,
-    uid: int = Depends(get_current_user_id),
-    session: AsyncSession = Depends(get_session),
+    year: int, month: int, mode: str = "personal", team_id: Optional[int] = None,
+    uid: int = Depends(get_uid), s: AsyncSession = Depends(get_session),
 ):
-    start, end = month_range(year, month)
+    start, end = bounds(year, month)
 
     if mode == "personal":
-        result = await session.execute(
+        res = await s.execute(
             select(ShiftEntry, ShiftType)
             .join(ShiftType, ShiftEntry.shift_type_id == ShiftType.id)
             .where(ShiftEntry.user_id == uid, ShiftEntry.date >= start, ShiftEntry.date < end)
         )
-        shifts = {}
-        for entry, st in result.all():
-            shifts[entry.date.isoformat()] = {
-                "emoji": st.emoji,
-                "name": st.name,
-                "color": st.color_hex,
-                "type_id": st.id,
-            }
-        return {"mode": "personal", "shifts": shifts, "legend": [], "team": None}
+        shifts = {
+            e.date.isoformat(): {"emoji": t.emoji, "name": t.name, "color": t.color_hex, "type_id": t.id}
+            for e, t in res.all()
+        }
+        return {"mode": "personal", "shifts": shifts, "legend": []}
 
-    # --- режим команды ---
-    result = await session.execute(
+    teams = (await s.execute(
         select(Team).join(TeamMember, Team.id == TeamMember.team_id).where(TeamMember.user_id == uid)
-    )
-    user_teams = result.scalars().all()
-    if not user_teams:
+    )).scalars().all()
+    if not teams:
         return {"mode": "team", "shifts": {}, "legend": [], "team": None}
 
-    team = next((t for t in user_teams if t.id == team_id), user_teams[0])
-
-    members = (await session.execute(
-        select(User).join(TeamMember, User.tg_id == TeamMember.user_id).where(TeamMember.team_id == team.id)
+    team = next((t for t in teams if t.id == team_id), teams[0])
+    members = (await s.execute(
+        select(User.tg_id).join(TeamMember, User.tg_id == TeamMember.user_id).where(TeamMember.team_id == team.id)
     )).scalars().all()
-    member_ids = [m.tg_id for m in members]
 
-    result = await session.execute(
+    res = await s.execute(
         select(ShiftEntry, ShiftType, User)
         .join(ShiftType, ShiftEntry.shift_type_id == ShiftType.id)
         .join(User, ShiftEntry.user_id == User.tg_id)
-        .where(ShiftEntry.user_id.in_(member_ids), ShiftEntry.date >= start, ShiftEntry.date < end)
-        .order_by(ShiftEntry.date)
+        .where(ShiftEntry.user_id.in_(members), ShiftEntry.date >= start, ShiftEntry.date < end)
     )
 
     shifts, legend = {}, {}
-    for entry, st, user in result.all():
-        key = entry.date.isoformat()
-        shifts.setdefault(key, []).append({
-            "emoji": st.emoji,
-            "color": st.color_hex,
-            "user": user.username or user.first_name or str(user.tg_id),
-            "name": st.name,
-        })
-        name = user.username or user.first_name or str(user.tg_id)
-        legend.setdefault(name, set()).add(f"{st.emoji} {st.name}")
+    for e, t, u in res.all():
+        k = e.date.isoformat()
+        shifts.setdefault(k, []).append({"emoji": t.emoji, "color": t.color_hex, "name": t.name})
+        name = u.username or u.first_name or str(u.tg_id)
+        legend.setdefault(name, set()).add(f"{t.emoji} {t.name}")
 
     return {
         "mode": "team",
@@ -137,39 +114,29 @@ async def calendar(
 
 
 @router.post("/set-shift")
-async def set_shift(
-    payload: SetShiftRequest,
-    uid: int = Depends(get_current_user_id),
-    session: AsyncSession = Depends(get_session),
-):
-    d = date(payload.year, payload.month, payload.day)
-
-    st = (await session.execute(
-        select(ShiftType).where(ShiftType.id == payload.shift_type_id, ShiftType.user_id == uid)
+async def set_shift(p: SetShift, uid: int = Depends(get_uid), s: AsyncSession = Depends(get_session)):
+    d = date(p.year, p.month, p.day)
+    t = (await s.execute(
+        select(ShiftType).where(ShiftType.id == p.shift_type_id, ShiftType.user_id == uid)
     )).scalar_one_or_none()
-    if not st:
-        raise HTTPException(status_code=404, detail="Тип смены не найден")
+    if not t:
+        raise HTTPException(404, "Тип не найден")
 
-    entry = (await session.execute(
+    e = (await s.execute(
         select(ShiftEntry).where(ShiftEntry.user_id == uid, ShiftEntry.date == d)
     )).scalar_one_or_none()
-
-    if entry:
-        entry.shift_type_id = st.id
+    if e:
+        e.shift_type_id = t.id
     else:
-        session.add(ShiftEntry(user_id=uid, date=d, shift_type_id=st.id))
-
-    await session.commit()
+        s.add(ShiftEntry(user_id=uid, date=d, shift_type_id=t.id))
+    await s.commit()
     return {"success": True}
 
 
 @router.post("/delete-shift")
-async def delete_shift(
-    payload: DeleteShiftRequest,
-    uid: int = Depends(get_current_user_id),
-    session: AsyncSession = Depends(get_session),
-):
-    d = date(payload.year, payload.month, payload.day)
-    await session.execute(delete(ShiftEntry).where(ShiftEntry.user_id == uid, ShiftEntry.date == d))
-    await session.commit()
+async def del_shift(p: DelShift, uid: int = Depends(get_uid), s: AsyncSession = Depends(get_session)):
+    await s.execute(delete(ShiftEntry).where(
+        ShiftEntry.user_id == uid, ShiftEntry.date == date(p.year, p.month, p.day)
+    ))
+    await s.commit()
     return {"success": True}

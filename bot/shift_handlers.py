@@ -1,231 +1,161 @@
 from aiogram import Router, F
-from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from sqlalchemy.ext.asyncio import AsyncSession
+from aiogram.types import Message, CallbackQuery, InlineKeyboardButton
 from sqlalchemy import select, delete
-from database.models import ShiftType
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from database.models import ShiftType, ShiftEntry
+from bot.keyboards import inline, main_menu
 
 router = Router()
 
-# --- Состояния для FSM (машина состояний) ---
-class CreateShiftTypeStates(StatesGroup):
-    waiting_for_name = State()
-    waiting_for_emoji = State()
-    waiting_for_color = State()
 
-# --- Главное меню смен ---
+class CreateShift(StatesGroup):
+    name = State()
+    emoji = State()
+    color = State()
+
+
+async def types_payload(user_id: int, session: AsyncSession):
+    types = (await session.execute(
+        select(ShiftType).where(ShiftType.user_id == user_id).order_by(ShiftType.id)
+    )).scalars().all()
+
+    rows = [[InlineKeyboardButton(text=f"{t.emoji} {t.name}", callback_data=f"shift_view_{t.id}")] for t in types]
+    rows.append([InlineKeyboardButton(
+        text="➕ Создать первый тип" if not types else "➕ Добавить тип",
+        callback_data="shift_create",
+    )])
+    rows.append([InlineKeyboardButton(text="🔙 В меню", callback_data="back_to_main")])
+
+    return {"text": "🎨 <b>Твои типы смен</b>", "reply_markup": inline(rows)}
+
+
 @router.callback_query(F.data == "shifts_menu")
-async def cb_shifts_menu(callback: CallbackQuery, session: AsyncSession):
-    user_id = callback.from_user.id
-    
-    result = await session.execute(
-        select(ShiftType).where(ShiftType.user_id == user_id)
-    )
-    shift_types = result.scalars().all()
-    
-    keyboard_rows = []
-    
-    if not shift_types:
-        keyboard_rows.append([
-            InlineKeyboardButton(text="➕ Создать первый тип смены", callback_data="shift_create")
-        ])
-    else:
-        for st in shift_types:
-            keyboard_rows.append([
-                InlineKeyboardButton(
-                    text=f"{st.emoji} {st.name}", 
-                    callback_data=f"shift_view_{st.id}"
-                )
-            ])
-        keyboard_rows.append([
-            InlineKeyboardButton(text="➕ Добавить ещё тип", callback_data="shift_create")
-        ])
-    
-    keyboard_rows.append([InlineKeyboardButton(text="🔙 Назад", callback_data="back_to_main")])
-    
-    keyboard = InlineKeyboardMarkup(inline_keyboard=keyboard_rows)
-    
-    await callback.message.edit_text(
-        "🎨 <b>Твои типы смен</b>\n\nВыбери тип для просмотра или создай новый:",
-        reply_markup=keyboard,
-        parse_mode="HTML"
-    )
+async def cb_menu(callback: CallbackQuery, state: FSMContext, session: AsyncSession):
+    await state.clear()
+    await callback.message.edit_text(**await types_payload(callback.from_user.id, session))
     await callback.answer()
 
-# --- Создание типа смены: начало ---
+
 @router.callback_query(F.data == "shift_create")
-async def cb_shift_create(callback: CallbackQuery, state: FSMContext):
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="❌ Отмена", callback_data="shifts_menu")]
-    ])
-    
+async def cb_create(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
     await callback.message.edit_text(
-        "✏️ <b>Создание типа смены</b>\n\n"
-        "Шаг 1/3: Введи <b>название</b> типа смены.\n\n"
-        "Примеры: <code>День</code>, <code>Ночная смена</code>, <code>Выходной</code>",
-        reply_markup=keyboard,
-        parse_mode="HTML"
+        "✏️ <b>Новый тип смены</b>\n\nШаг 1/3: введи название.\n\nПримеры: <code>День</code>, <code>Ночь</code>, <code>Выходной</code>",
+        reply_markup=inline([[InlineKeyboardButton(text="❌ Отмена", callback_data="shifts_menu")]]),
     )
-    await state.set_state(CreateShiftTypeStates.waiting_for_name)
+    await state.set_state(CreateShift.name)
     await callback.answer()
 
-# --- Шаг 2: получение эмодзи ---
-@router.message(CreateShiftTypeStates.waiting_for_name)
-async def process_name(message: Message, state: FSMContext):
-    if not message.text or len(message.text) > 30:
-        await message.answer("❌ Название должно быть от 1 до 30 символов. Попробуй снова:")
+
+@router.message(CreateShift.name)
+async def step_name(message: Message, state: FSMContext):
+    name = (message.text or "").strip()
+    if not name or len(name) > 30:
+        await message.answer("❌ Название от 1 до 30 символов. Попробуй снова:")
         return
-    
-    await state.update_data(name=message.text.strip())
-    
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [
-            InlineKeyboardButton(text="🟡 День", callback_data="emoji_🟡"),
-            InlineKeyboardButton(text="🌙 Ночь", callback_data="emoji_🌙"),
-            InlineKeyboardButton(text="🟢 Выходной", callback_data="emoji_🟢")
-        ],
-        [
-            InlineKeyboardButton(text="🔴", callback_data="emoji_🔴"),
-            InlineKeyboardButton(text="🔵", callback_data="emoji_🔵"),
-            InlineKeyboardButton(text="🟣", callback_data="emoji_🟣")
-        ],
-        [InlineKeyboardButton(text="❌ Отмена", callback_data="shifts_menu")]
-    ])
-    
-    await message.answer(
-        f"✅ Название: <b>{message.text}</b>\n\n"
-        "Шаг 2/3: Выбери <b>эмодзи</b> для этого типа:",
-        reply_markup=keyboard,
-        parse_mode="HTML"
-    )
-    await state.set_state(CreateShiftTypeStates.waiting_for_emoji)
 
-# --- Шаг 3: получение цвета ---
-@router.callback_query(F.data.startswith("emoji_"))
-async def process_emoji(callback: CallbackQuery, state: FSMContext):
-    emoji = callback.data.replace("emoji_", "")
-    await state.update_data(emoji=emoji)
-    
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [
-            InlineKeyboardButton(text="🟡 Жёлтый", callback_data="color_#fbbf24"),
-            InlineKeyboardButton(text="🔵 Синий", callback_data="color_#3b82f6"),
-            InlineKeyboardButton(text="🟢 Зелёный", callback_data="color_#10b981")
-        ],
-        [
-            InlineKeyboardButton(text="🔴 Красный", callback_data="color_#ef4444"),
-            InlineKeyboardButton(text="🟣 Фиолетовый", callback_data="color_#8b5cf6"),
-            InlineKeyboardButton(text="⚫ Тёмный", callback_data="color_#374151")
-        ],
-        [InlineKeyboardButton(text="❌ Отмена", callback_data="shifts_menu")]
-    ])
-    
-    await callback.message.edit_text(
-        f"✅ Эмодзи: {emoji}\n\n"
-        "Шаг 3/3: Выбери <b>цвет</b> для календаря:",
-        reply_markup=keyboard
+    await state.update_data(name=name)
+    await message.answer(
+        f"✅ Название: <b>{name}</b>\n\nШаг 2/3: выбери эмодзи:",
+        reply_markup=inline([
+            [InlineKeyboardButton(text="🟡", callback_data="e_🟡"),
+             InlineKeyboardButton(text="🌙", callback_data="e_🌙"),
+             InlineKeyboardButton(text="🟢", callback_data="e_🟢")],
+            [InlineKeyboardButton(text="🔴", callback_data="e_🔴"),
+             InlineKeyboardButton(text="🔵", callback_data="e_🔵"),
+             InlineKeyboardButton(text="🟣", callback_data="e_🟣")],
+            [InlineKeyboardButton(text="❌ Отмена", callback_data="shifts_menu")],
+        ]),
     )
-    await state.set_state(CreateShiftTypeStates.waiting_for_color)
+    await state.set_state(CreateShift.emoji)
+
+
+@router.callback_query(CreateShift.emoji, F.data.startswith("e_"))
+async def step_emoji(callback: CallbackQuery, state: FSMContext):
+    await state.update_data(emoji=callback.data[2:])
+    await callback.message.edit_text(
+        "Шаг 3/3: выбери цвет:",
+        reply_markup=inline([
+            [InlineKeyboardButton(text="🟡 Жёлтый", callback_data="c_fbbf24"),
+             InlineKeyboardButton(text="🔵 Синий", callback_data="c_3b82f6")],
+            [InlineKeyboardButton(text="🟢 Зелёный", callback_data="c_10b981"),
+             InlineKeyboardButton(text="🔴 Красный", callback_data="c_ef4444")],
+            [InlineKeyboardButton(text="🟣 Фиолетовый", callback_data="c_8b5cf6"),
+             InlineKeyboardButton(text="⚫ Тёмный", callback_data="c_374151")],
+            [InlineKeyboardButton(text="❌ Отмена", callback_data="shifts_menu")],
+        ]),
+    )
+    await state.set_state(CreateShift.color)
     await callback.answer()
 
-# --- Финал: сохранение в БД ---
-@router.callback_query(F.data.startswith("color_"))
-async def process_color(callback: CallbackQuery, state: FSMContext, session: AsyncSession):
-    color = callback.data.replace("color_", "")
+
+@router.callback_query(CreateShift.color, F.data.startswith("c_"))
+async def step_color(callback: CallbackQuery, state: FSMContext, session: AsyncSession):
     data = await state.get_data()
-    
-    new_shift = ShiftType(
+    color = "#" + callback.data[2:]
+
+    session.add(ShiftType(
         user_id=callback.from_user.id,
         name=data["name"],
         emoji=data["emoji"],
-        color_hex=color
-    )
-    session.add(new_shift)
+        color_hex=color,
+    ))
     await session.commit()
-    
     await state.clear()
-    
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📋 К списку типов", callback_data="shifts_menu")],
-        [InlineKeyboardButton(text="➕ Создать ещё", callback_data="shift_create")]
-    ])
-    
-    await callback.message.edit_text(
-        f"✅ Тип смены создан!\n\n"
-        f"{data['emoji']} <b>{data['name']}</b>\n"
-        f"🎨 Цвет: <code>{color}</code>",
-        reply_markup=keyboard,
-        parse_mode="HTML"
-    )
-    await callback.answer()
 
-# --- Просмотр типа смены ---
+    await callback.message.edit_text(
+        f"✅ Создан тип: {data['emoji']} <b>{data['name']}</b>",
+        reply_markup=inline([
+            [InlineKeyboardButton(text="📋 К списку типов", callback_data="shifts_menu")],
+            [InlineKeyboardButton(text="➕ Создать ещё", callback_data="shift_create")],
+        ]),
+    )
+    await callback.answer("Готово!")
+
+
 @router.callback_query(F.data.startswith("shift_view_"))
-async def cb_shift_view(callback: CallbackQuery, session: AsyncSession):
-    shift_id = int(callback.data.replace("shift_view_", ""))
-    
-    result = await session.execute(select(ShiftType).where(ShiftType.id == shift_id))
-    shift = result.scalar_one_or_none()
-    
-    if not shift:
-        await callback.answer("❌ Тип смены не найден", show_alert=True)
+async def cb_view(callback: CallbackQuery, session: AsyncSession):
+    sid = int(callback.data.split("_")[2])
+    t = (await session.execute(
+        select(ShiftType).where(ShiftType.id == sid, ShiftType.user_id == callback.from_user.id)
+    )).scalar_one_or_none()
+
+    if not t:
+        await callback.answer("Не найдено", show_alert=True)
         return
-    
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🗑 Удалить", callback_data=f"shift_delete_{shift.id}")],
-        [InlineKeyboardButton(text="🔙 Назад к списку", callback_data="shifts_menu")]
-    ])
-    
+
     await callback.message.edit_text(
-        f"📋 <b>Тип смены</b>\n\n"
-        f"{shift.emoji} <b>{shift.name}</b>\n"
-        f"🎨 Цвет: <code>{shift.color_hex}</code>\n"
-        f"🆔 ID: {shift.id}",
-        reply_markup=keyboard,
-        parse_mode="HTML"
+        f"{t.emoji} <b>{t.name}</b>\n🎨 Цвет: <code>{t.color_hex}</code>",
+        reply_markup=inline([
+            [InlineKeyboardButton(text="🗑 Удалить", callback_data=f"shift_del_{t.id}")],
+            [InlineKeyboardButton(text="🔙 Назад", callback_data="shifts_menu")],
+        ]),
     )
     await callback.answer()
 
-# --- Удаление типа смены ---
-@router.callback_query(F.data.startswith("shift_delete_"))
-async def cb_shift_delete(callback: CallbackQuery, session: AsyncSession):
-    shift_id = int(callback.data.replace("shift_delete_", ""))
-    
-    await session.execute(delete(ShiftType).where(ShiftType.id == shift_id))
-    await session.commit()
-    
-    await callback.answer("🗑 Тип смены удалён", show_alert=True)
-    
-    # Возвращаемся в меню типов
-    user_id = callback.from_user.id
-    result = await session.execute(select(ShiftType).where(ShiftType.user_id == user_id))
-    shift_types = result.scalars().all()
-    
-    keyboard_rows = []
-    if not shift_types:
-        keyboard_rows.append([InlineKeyboardButton(text="➕ Создать первый тип", callback_data="shift_create")])
-    else:
-        for st in shift_types:
-            keyboard_rows.append([InlineKeyboardButton(text=f"{st.emoji} {st.name}", callback_data=f"shift_view_{st.id}")])
-        keyboard_rows.append([InlineKeyboardButton(text="➕ Добавить ещё", callback_data="shift_create")])
-    
-    keyboard_rows.append([InlineKeyboardButton(text="🔙 Назад", callback_data="back_to_main")])
-    keyboard = InlineKeyboardMarkup(inline_keyboard=keyboard_rows)
-    
-    await callback.message.edit_text(
-        "🎨 <b>Твои типы смен</b>\n\nВыбери тип для просмотра или создай новый:",
-        reply_markup=keyboard,
-        parse_mode="HTML"
-    )
 
-# --- Возврат в главное меню ---
+@router.callback_query(F.data.startswith("shift_del_"))
+async def cb_delete(callback: CallbackQuery, session: AsyncSession):
+    sid = int(callback.data.split("_")[2])
+    uid = callback.from_user.id
+
+    await session.execute(delete(ShiftEntry).where(ShiftEntry.shift_type_id == sid, ShiftEntry.user_id == uid))
+    await session.execute(delete(ShiftType).where(ShiftType.id == sid, ShiftType.user_id == uid))
+    await session.commit()
+
+    await callback.answer("🗑 Удалено")
+    await callback.message.edit_text(**await types_payload(uid, session))
+
+
 @router.callback_query(F.data == "back_to_main")
-async def cb_back_to_main(callback: CallbackQuery):
-    from bot.handlers import get_main_menu_keyboard
-    await callback.message.delete()
-    await callback.message.answer(
-        "🏠 Главное меню", 
-        reply_markup=get_main_menu_keyboard()
-    )
+async def cb_back(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    try:
+        await callback.message.delete()
+    except Exception:
+        pass
+    await callback.message.answer("🏠 Главное меню", reply_markup=main_menu())
     await callback.answer()
