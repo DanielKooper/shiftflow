@@ -1,65 +1,101 @@
 import asyncio
+import hashlib
+import logging
 import os
+from contextlib import asynccontextmanager
+
 import uvicorn
-from aiogram import Bot, Dispatcher
-from aiogram.client.default import DefaultBotProperties
-from aiogram.fsm.storage.memory import MemoryStorage
 from dotenv import load_dotenv
+from fastapi import FastAPI, Request, HTTPException
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from aiogram.types import Update
 
 from database.db import engine, Base
-from bot.handlers import router
-from bot.shift_handlers import router as shift_router
-from bot.calendar_handlers import router as calendar_router
-from database.db import async_session
+from bot.core import create_bot, create_dispatcher
+from api.routes import router as api_router
 
 load_dotenv()
-BOT_TOKEN = os.getenv("BOT_TOKEN")
+logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("shiftflow")
 
-async def start_bot():
-    """Запуск бота"""
-    # Создаем таблицы в БД при первом запуске
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+WEBAPP_DIR = os.path.join(BASE_DIR, "webapp")
+
+BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+PORT = int(os.getenv("PORT", 8000))
+
+PUBLIC_URL = os.getenv("PUBLIC_URL")
+if not PUBLIC_URL and os.getenv("RAILWAY_PUBLIC_DOMAIN"):
+    PUBLIC_URL = f"https://{os.getenv('RAILWAY_PUBLIC_DOMAIN')}"
+if PUBLIC_URL:
+    PUBLIC_URL = PUBLIC_URL.rstrip("/")
+
+SECRET_TOKEN = hashlib.sha256(f"shiftflow:{BOT_TOKEN}".encode()).hexdigest()
+
+bot = create_bot()
+dp = create_dispatcher()
+polling_task: asyncio.Task | None = None
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global polling_task
+
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    log.info("✅ База данных готова")
 
-    bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode="HTML"))
-    dp = Dispatcher(storage=MemoryStorage())
-    
-    # Регистрируем роутеры
-    dp.include_router(router)
-    dp.include_router(shift_router)
-    dp.include_router(calendar_router)
-    
-    # Middleware для проброса сессии БД в хендлеры
-    @dp.update.outer_middleware
-    async def db_session_middleware(handler, event, data):
-        async with async_session() as session:
-            data['session'] = session
-            return await handler(event, data)
+    if PUBLIC_URL:
+        await bot.set_webhook(
+            url=f"{PUBLIC_URL}/webhook",
+            secret_token=SECRET_TOKEN,
+            drop_pending_updates=True,
+            allowed_updates=dp.resolve_used_update_types(),
+        )
+        log.info(f"🔗 Webhook установлен: {PUBLIC_URL}/webhook")
+        log.info(f"🌐 Mini App: {PUBLIC_URL}")
+    else:
+        await bot.delete_webhook(drop_pending_updates=True)
+        polling_task = asyncio.create_task(dp.start_polling(bot))
+        log.info("🤖 Локальный режим: polling запущен")
 
-    print("🚀 Бот запущен...")
-    await dp.start_polling(bot)
+    yield
 
-async def start_api():
-    """Запуск FastAPI сервера"""
-    config = uvicorn.Config(
-        "api.main:app",
-        host="0.0.0.0",
-        port=8000,
-        log_level="info"
-    )
-    server = uvicorn.Server(config)
-    print("🌐 API сервер запущен на порту 8000...")
-    await server.serve()
+    if polling_task:
+        polling_task.cancel()
+    if PUBLIC_URL:
+        await bot.delete_webhook()
+    await bot.session.close()
+    log.info("🛑 Остановлено")
 
-async def main():
-    """Запуск обоих серверов параллельно"""
-    await asyncio.gather(
-        start_bot(),
-        start_api()
-    )
+
+app = FastAPI(title="ShiftFlow", lifespan=lifespan)
+app.include_router(api_router)
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
+
+@app.post("/webhook")
+async def telegram_webhook(request: Request):
+    if request.headers.get("X-Telegram-Bot-Api-Secret-Token") != SECRET_TOKEN:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    data = await request.json()
+    update = Update.model_validate(data, context={"bot": bot})
+    await dp.feed_update(bot, update)
+    return JSONResponse({"ok": True})
+
+
+app.mount("/static", StaticFiles(directory=WEBAPP_DIR), name="static")
+
+
+@app.get("/")
+async def index():
+    return FileResponse(os.path.join(WEBAPP_DIR, "index.html"))
+
 
 if __name__ == "__main__":
-    try:
-        asyncio.run(main())
-    except (KeyboardInterrupt, SystemExit):
-        print("Серверы остановлены.")
+    uvicorn.run(app, host="0.0.0.0", port=PORT, log_level="info")

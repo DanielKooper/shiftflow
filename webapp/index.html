@@ -5,68 +5,72 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>ShiftFlow</title>
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="/static/style.css">
+    <style>
+        .team-select {
+            width: 100%; padding: 12px; margin-bottom: 16px; border-radius: 12px;
+            background: rgba(255,255,255,.12); color: #fff; border: 1px solid rgba(255,255,255,.2);
+            font-size: 15px; outline: none;
+        }
+        .team-select option { background: #2b2350; color: #fff; }
+        .error-banner {
+            display: none; padding: 12px 16px; margin-bottom: 16px; border-radius: 12px;
+            background: rgba(239,68,68,.25); border: 1px solid rgba(239,68,68,.5); font-size: 14px;
+        }
+        .modal-delete {
+            width: 100%; padding: 14px; margin-bottom: 10px; border: none; border-radius: 12px;
+            background: rgba(239,68,68,.35); color: #fff; font-size: 16px; font-weight: 600; cursor: pointer;
+        }
+        .loader { text-align: center; opacity: .7; padding: 20px; font-size: 14px; }
+    </style>
 </head>
 <body>
     <div class="app-container">
-        <!-- Заголовок -->
         <header class="app-header">
             <h1 class="app-title">📅 ShiftFlow</h1>
             <div class="user-info" id="userInfo">Загрузка...</div>
         </header>
 
-        <!-- Навигация между режимами -->
+        <div class="error-banner" id="errorBanner"></div>
+
         <nav class="mode-switcher">
             <button class="mode-btn active" data-mode="personal">👤 Мой</button>
             <button class="mode-btn" data-mode="team">👥 Команда</button>
         </nav>
 
-        <!-- Контейнер календаря -->
-        <div class="calendar-container">
-            <!-- Навигация по месяцам -->
+        <select class="team-select" id="teamSelect" style="display:none;"></select>
+
+        <div class="calendar-container glass-effect">
             <div class="calendar-header">
                 <button class="nav-btn" id="prevMonth">◀️</button>
-                <h2 class="month-title" id="monthTitle">Декабрь 2024</h2>
+                <h2 class="month-title" id="monthTitle">—</h2>
                 <button class="nav-btn" id="nextMonth">▶️</button>
             </div>
 
-            <!-- Дни недели -->
             <div class="weekdays">
-                <div class="weekday">Пн</div>
-                <div class="weekday">Вт</div>
-                <div class="weekday">Ср</div>
-                <div class="weekday">Чт</div>
-                <div class="weekday">Пт</div>
-                <div class="weekday">Сб</div>
-                <div class="weekday">Вс</div>
+                <div class="weekday">Пн</div><div class="weekday">Вт</div><div class="weekday">Ср</div>
+                <div class="weekday">Чт</div><div class="weekday">Пт</div><div class="weekday">Сб</div><div class="weekday">Вс</div>
             </div>
 
-            <!-- Сетка календаря -->
-            <div class="calendar-grid" id="calendarGrid">
-                <!-- Дни будут добавлены через JavaScript -->
-            </div>
+            <div class="calendar-grid" id="calendarGrid"></div>
+            <div class="loader" id="loader">Загрузка...</div>
         </div>
 
-        <!-- Легенда (для режима команды) -->
-        <div class="legend-container" id="legendContainer" style="display: none;">
+        <div class="legend-container glass-effect" id="legendContainer" style="display:none;">
             <h3 class="legend-title">👥 Участники команды</h3>
-            <div class="legend-list" id="legendList">
-                <!-- Участники будут добавлены через JavaScript -->
-            </div>
+            <div class="legend-list" id="legendList"></div>
         </div>
 
-        <!-- Модальное окно для выбора смены -->
         <div class="modal" id="shiftModal">
             <div class="modal-content glass-effect">
                 <h3 class="modal-title" id="modalDate">Выбор смены</h3>
-                <div class="shift-types" id="shiftTypes">
-                    <!-- Типы смен будут добавлены через JavaScript -->
-                </div>
+                <div class="shift-types" id="shiftTypes"></div>
+                <button class="modal-delete" id="deleteShift" style="display:none;">🗑 Удалить смену</button>
                 <button class="modal-close" id="closeModal">Закрыть</button>
             </div>
         </div>
     </div>
 
-    <script src="app.js"></script>
+    <script src="/static/app.js"></script>
 </body>
 </html>

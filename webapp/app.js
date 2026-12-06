@@ -1,275 +1,254 @@
-// Инициализация Telegram Web App
 const tg = window.Telegram.WebApp;
 tg.ready();
 tg.expand();
 
-// Глобальные переменные
+const INIT_DATA = tg.initData || '';
+const API = window.location.origin;
+// только для локальной отладки в браузере (DEV_MODE=true на сервере)
+const DEV_USER_ID = new URLSearchParams(location.search).get('user_id');
+
 let currentDate = new Date();
 let currentMode = 'personal';
-let userId = tg.initDataUnsafe?.user?.id;
-let userName = tg.initDataUnsafe?.user?.first_name || 'Пользователь';
+let currentTeamId = null;
+let shiftsCache = {};
+let shiftTypesCache = null;
+let selectedDate = null;
 
-// API базовый URL (будет заменен на Railway URL)
-const API_BASE_URL = window.location.origin;
+const MONTHS = ['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
 
-// Инициализация приложения
-document.addEventListener('DOMContentLoaded', () => {
-    // Показываем имя пользователя
-    document.getElementById('userInfo').textContent = `Привет, ${userName}!`;
-    
-    // Рендерим календарь
-    renderCalendar();
-    
-    // Обработчики навигации
-    document.getElementById('prevMonth').addEventListener('click', () => {
-        currentDate.setMonth(currentDate.getMonth() - 1);
-        renderCalendar();
+function showError(msg) {
+    const el = document.getElementById('errorBanner');
+    el.textContent = msg;
+    el.style.display = 'block';
+}
+function hideError() { document.getElementById('errorBanner').style.display = 'none'; }
+
+async function apiGet(path, params = {}) {
+    if (DEV_USER_ID && !INIT_DATA) params.user_id = DEV_USER_ID;
+    const qs = new URLSearchParams(params).toString();
+    const res = await fetch(`${API}${path}${qs ? '?' + qs : ''}`, {
+        headers: { 'X-Telegram-Init-Data': INIT_DATA }
     });
-    
-    document.getElementById('nextMonth').addEventListener('click', () => {
-        currentDate.setMonth(currentDate.getMonth() + 1);
-        renderCalendar();
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
+    return res.json();
+}
+
+async function apiPost(path, body) {
+    const res = await fetch(`${API}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': INIT_DATA },
+        body: JSON.stringify(body)
     });
-    
-    // Переключатель режимов
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
+    return res.json();
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+    const u = tg.initDataUnsafe?.user;
+    document.getElementById('userInfo').textContent = u ? `Привет, ${u.first_name}!` : 'Режим отладки';
+
+    if (!INIT_DATA && !DEV_USER_ID) {
+        showError('Открой приложение через кнопку в Telegram-боте.');
+    }
+
+    document.getElementById('prevMonth').onclick = () => { currentDate.setMonth(currentDate.getMonth() - 1); render(); };
+    document.getElementById('nextMonth').onclick = () => { currentDate.setMonth(currentDate.getMonth() + 1); render(); };
+
     document.querySelectorAll('.mode-btn').forEach(btn => {
-        btn.addEventListener('click', (e) => {
+        btn.onclick = async () => {
             document.querySelectorAll('.mode-btn').forEach(b => b.classList.remove('active'));
-            e.target.classList.add('active');
-            currentMode = e.target.dataset.mode;
-            renderCalendar();
-            
-            // Показываем/скрываем легенду
-            document.getElementById('legendContainer').style.display = 
-                currentMode === 'team' ? 'block' : 'none';
-        });
+            btn.classList.add('active');
+            currentMode = btn.dataset.mode;
+            if (currentMode === 'team') await loadTeams();
+            else document.getElementById('teamSelect').style.display = 'none';
+            render();
+        };
     });
-    
-    // Закрытие модального окна
-    document.getElementById('closeModal').addEventListener('click', () => {
-        document.getElementById('shiftModal').classList.remove('active');
-    });
+
+    document.getElementById('teamSelect').onchange = (e) => {
+        currentTeamId = Number(e.target.value);
+        render();
+    };
+
+    document.getElementById('closeModal').onclick = closeModal;
+    document.getElementById('deleteShift').onclick = deleteShift;
+
+    await render();
 });
 
-// Рендер календаря
-async function renderCalendar() {
+async function loadTeams() {
+    const select = document.getElementById('teamSelect');
+    try {
+        const teams = await apiGet('/api/teams');
+        if (!teams.length) {
+            select.style.display = 'none';
+            showError('У тебя пока нет команд. Создай её в боте: «👥 Мои команды».');
+            return;
+        }
+        select.innerHTML = teams.map(t => `<option value="${t.id}">${t.name}</option>`).join('');
+        select.style.display = 'block';
+        if (!currentTeamId) currentTeamId = teams[0].id;
+        select.value = currentTeamId;
+    } catch (e) { showError('Не удалось загрузить команды: ' + e.message); }
+}
+
+async function render() {
     const year = currentDate.getFullYear();
     const month = currentDate.getMonth();
-    
-    // Обновляем заголовок
-    const monthNames = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
-                        'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
-    document.getElementById('monthTitle').textContent = `${monthNames[month]} ${year}`;
-    
-    // Получаем данные с сервера
-    const data = await fetchCalendarData(year, month, currentMode);
-    
-    // Рендерим сетку календаря
-    renderCalendarGrid(year, month, data.shifts);
-    
-    // Рендерим легенду (для режима команды)
-    if (currentMode === 'team' && data.legend) {
-        renderLegend(data.legend);
-    }
-}
+    document.getElementById('monthTitle').textContent = `${MONTHS[month]} ${year}`;
+    document.getElementById('loader').style.display = 'block';
 
-// Получение данных календаря с сервера
-async function fetchCalendarData(year, month, mode) {
+    let data = { shifts: {}, legend: [] };
     try {
-        const response = await fetch(`${API_BASE_URL}/api/calendar?year=${year}&month=${month}&mode=${mode}&user_id=${userId}`);
-        if (!response.ok) throw new Error('Ошибка загрузки данных');
-        return await response.json();
-    } catch (error) {
-        console.error('Error fetching calendar data:', error);
-        // Возвращаем пустые данные для демонстрации
-        return { shifts: {}, legend: [] };
+        const params = { year, month: month + 1, mode: currentMode };
+        if (currentMode === 'team' && currentTeamId) params.team_id = currentTeamId;
+        data = await apiGet('/api/calendar', params);
+        hideError();
+    } catch (e) {
+        showError('Ошибка загрузки: ' + e.message);
+    }
+
+    shiftsCache = data.shifts || {};
+    renderGrid(year, month, shiftsCache);
+    document.getElementById('loader').style.display = 'none';
+
+    const legendBox = document.getElementById('legendContainer');
+    if (currentMode === 'team') {
+        legendBox.style.display = 'block';
+        renderLegend(data.legend || []);
+    } else {
+        legendBox.style.display = 'none';
     }
 }
 
-// Рендер сетки календаря
-function renderCalendarGrid(year, month, shifts) {
+function renderGrid(year, month, shifts) {
     const grid = document.getElementById('calendarGrid');
     grid.innerHTML = '';
-    
-    const firstDay = new Date(year, month, 1);
-    const lastDay = new Date(year, month + 1, 0);
-    const daysInMonth = lastDay.getDate();
-    
-    // Смещение первого дня (0 = воскресенье, нужно начать с понедельника)
-    let startingDay = firstDay.getDay() - 1;
-    if (startingDay < 0) startingDay = 6;
-    
-    // Пустые ячейки до первого дня
-    for (let i = 0; i < startingDay; i++) {
-        const emptyDay = document.createElement('div');
-        emptyDay.className = 'calendar-day empty';
-        grid.appendChild(emptyDay);
+
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    let offset = new Date(year, month, 1).getDay() - 1;
+    if (offset < 0) offset = 6;
+
+    for (let i = 0; i < offset; i++) {
+        const empty = document.createElement('div');
+        empty.className = 'calendar-day empty';
+        grid.appendChild(empty);
     }
-    
-    // Дни месяца
+
     const today = new Date();
     for (let day = 1; day <= daysInMonth; day++) {
-        const dayElement = document.createElement('div');
-        dayElement.className = 'calendar-day';
-        
-        // Проверяем, сегодня ли это
+        const el = document.createElement('div');
+        el.className = 'calendar-day';
         if (year === today.getFullYear() && month === today.getMonth() && day === today.getDate()) {
-            dayElement.classList.add('today');
+            el.classList.add('today');
         }
-        
-        const dateKey = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-        const dayShifts = shifts[dateKey];
-        
-        // Номер дня
-        const dayNumber = document.createElement('div');
-        dayNumber.className = 'day-number';
-        dayNumber.textContent = day;
-        dayElement.appendChild(dayNumber);
-        
-        // Эмодзи смены
-        if (dayShifts) {
-            const emojiContainer = document.createElement('div');
-            emojiContainer.className = 'shift-emoji';
-            
-            if (Array.isArray(dayShifts)) {
-                if (dayShifts.length <= 3) {
-                    emojiContainer.textContent = dayShifts.join('');
-                } else {
-                    emojiContainer.textContent = dayShifts.slice(0, 3).join('') + '+';
-                }
-                emojiContainer.classList.add('multiple');
+
+        const key = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        const value = shifts[key];
+
+        const num = document.createElement('div');
+        num.className = 'day-number';
+        num.textContent = day;
+        el.appendChild(num);
+
+        if (value) {
+            const box = document.createElement('div');
+            box.className = 'shift-emoji';
+            if (Array.isArray(value)) {
+                const list = value.map(v => v.emoji);
+                box.textContent = list.length <= 3 ? list.join('') : list.slice(0, 3).join('') + '+';
+                box.classList.add('multiple');
+                el.style.background = 'rgba(255,255,255,.18)';
             } else {
-                emojiContainer.textContent = dayShifts;
+                box.textContent = value.emoji;
+                el.style.background = hexToRgba(value.color, .45);
+                el.style.border = `1px solid ${hexToRgba(value.color, .9)}`;
             }
-            
-            dayElement.appendChild(emojiContainer);
+            el.appendChild(box);
         }
-        
-        // Обработчик клика
-        dayElement.addEventListener('click', () => {
-            if (currentMode === 'personal') {
-                openShiftModal(year, month, day);
-            }
-        });
-        
-        grid.appendChild(dayElement);
+
+        el.onclick = () => {
+            if (currentMode === 'personal') openModal(year, month, day, value);
+            else showTeamDay(key, value);
+        };
+        grid.appendChild(el);
     }
 }
 
-// Рендер легенды
+function hexToRgba(hex, a) {
+    if (!hex) return `rgba(255,255,255,${a})`;
+    const n = parseInt(hex.replace('#', ''), 16);
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+
 function renderLegend(legend) {
-    const legendList = document.getElementById('legendList');
-    legendList.innerHTML = '';
-    
-    if (!legend || legend.length === 0) {
-        legendList.innerHTML = '<div style="opacity: 0.7; text-align: center;">Пока никто не отметил смены</div>';
+    const box = document.getElementById('legendList');
+    if (!legend.length) {
+        box.innerHTML = '<div style="opacity:.7;text-align:center;">Пока никто не отметил смены</div>';
         return;
     }
-    
-    legend.forEach(member => {
-        const item = document.createElement('div');
-        item.className = 'legend-item';
-        
-        const avatar = document.createElement('div');
-        avatar.className = 'legend-avatar';
-        avatar.textContent = member.username.charAt(0).toUpperCase();
-        
-        const info = document.createElement('div');
-        info.className = 'legend-info';
-        
-        const name = document.createElement('div');
-        name.className = 'legend-name';
-        name.textContent = `@${member.username}`;
-        
-        const shifts = document.createElement('div');
-        shifts.className = 'legend-shifts';
-        shifts.textContent = member.shifts.join(', ');
-        
-        info.appendChild(name);
-        info.appendChild(shifts);
-        
-        item.appendChild(avatar);
-        item.appendChild(info);
-        
-        legendList.appendChild(item);
-    });
+    box.innerHTML = legend.map(m => `
+        <div class="legend-item">
+            <div class="legend-avatar">${m.username.charAt(0).toUpperCase()}</div>
+            <div class="legend-info">
+                <div class="legend-name">@${m.username}</div>
+                <div class="legend-shifts">${m.shifts.join(', ')}</div>
+            </div>
+        </div>`).join('');
 }
 
-// Открытие модального окна выбора смены
-async function openShiftModal(year, month, day) {
-    const modal = document.getElementById('shiftModal');
-    const modalDate = document.getElementById('modalDate');
-    const shiftTypes = document.getElementById('shiftTypes');
-    
-    const dateStr = `${String(day).padStart(2, '0')}.${String(month + 1).padStart(2, '0')}.${year}`;
-    modalDate.textContent = `📅 ${dateStr}`;
-    
-    // Получаем типы смен пользователя
-    const types = await fetchShiftTypes();
-    
-    shiftTypes.innerHTML = '';
-    types.forEach(type => {
+function showTeamDay(key, value) {
+    if (!value || !value.length) { tg.HapticFeedback?.selectionChanged(); return; }
+    const text = value.map(v => `${v.emoji} ${v.user}: ${v.name}`).join('\n');
+    tg.showPopup ? tg.showPopup({ title: key, message: text }) : alert(text);
+}
+
+async function openModal(year, month, day, existing) {
+    selectedDate = { year, month: month + 1, day };
+    document.getElementById('modalDate').textContent =
+        `📅 ${String(day).padStart(2, '0')}.${String(month + 1).padStart(2, '0')}.${year}`;
+    document.getElementById('deleteShift').style.display = existing ? 'block' : 'none';
+
+    const box = document.getElementById('shiftTypes');
+    box.innerHTML = '<div class="loader">Загрузка...</div>';
+    document.getElementById('shiftModal').classList.add('active');
+
+    try {
+        if (!shiftTypesCache) shiftTypesCache = await apiGet('/api/shift-types');
+    } catch (e) { showError('Не удалось загрузить типы смен: ' + e.message); return; }
+
+    if (!shiftTypesCache.length) {
+        box.innerHTML = '<div class="loader">Сначала создай тип смены в боте</div>';
+        return;
+    }
+
+    box.innerHTML = '';
+    shiftTypesCache.forEach(type => {
         const btn = document.createElement('button');
         btn.className = 'shift-type-btn';
-        
-        const emoji = document.createElement('span');
-        emoji.className = 'shift-type-emoji';
-        emoji.textContent = type.emoji;
-        
-        const name = document.createElement('span');
-        name.textContent = type.name;
-        
-        btn.appendChild(emoji);
-        btn.appendChild(name);
-        
-        btn.addEventListener('click', () => {
-            setShift(year, month, day, type.id);
-        });
-        
-        shiftTypes.appendChild(btn);
+        btn.style.background = hexToRgba(type.color_hex, .35);
+        btn.innerHTML = `<span class="shift-type-emoji">${type.emoji}</span><span>${type.name}</span>`;
+        btn.onclick = () => setShift(type.id);
+        box.appendChild(btn);
     });
-    
-    modal.classList.add('active');
 }
 
-// Получение типов смен
-async function fetchShiftTypes() {
+function closeModal() { document.getElementById('shiftModal').classList.remove('active'); }
+
+async function setShift(typeId) {
     try {
-        const response = await fetch(`${API_BASE_URL}/api/shift-types?user_id=${userId}`);
-        if (!response.ok) throw new Error('Ошибка загрузки типов смен');
-        return await response.json();
-    } catch (error) {
-        console.error('Error fetching shift types:', error);
-        return [];
-    }
+        await apiPost('/api/set-shift', { ...selectedDate, shift_type_id: typeId });
+        tg.HapticFeedback?.notificationOccurred('success');
+        closeModal();
+        render();
+    } catch (e) { showError('Ошибка сохранения: ' + e.message); }
 }
 
-// Установка смены
-async function setShift(year, month, day, shiftTypeId) {
+async function deleteShift() {
     try {
-        const response = await fetch(`${API_BASE_URL}/api/set-shift`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                user_id: userId,
-                year,
-                month,
-                day,
-                shift_type_id: shiftTypeId
-            })
-        });
-        
-        if (!response.ok) throw new Error('Ошибка сохранения смены');
-        
-        document.getElementById('shiftModal').classList.remove('active');
-        renderCalendar();
-        
-        // Вибрация (если поддерживается)
-        if (tg.HapticFeedback) {
-            tg.HapticFeedback.notificationOccurred('success');
-        }
-    } catch (error) {
-        console.error('Error setting shift:', error);
-        alert('Ошибка сохранения смены');
-    }
+        await apiPost('/api/delete-shift', selectedDate);
+        tg.HapticFeedback?.notificationOccurred('warning');
+        closeModal();
+        render();
+    } catch (e) { showError('Ошибка удаления: ' + e.message); }
 }
