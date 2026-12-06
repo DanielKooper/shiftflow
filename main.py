@@ -1,4 +1,3 @@
-import asyncio
 import hashlib
 import logging
 import os
@@ -23,47 +22,47 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEBAPP_DIR = os.path.join(BASE_DIR, "webapp")
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
-PORT = int(os.getenv("PORT", 8000))
+
+# Railway передаёт порт через переменную PORT
+PORT = int(os.getenv("PORT", 8080))
+log.info(f"🔌 Запуск на порту: {PORT}")
 
 PUBLIC_URL = os.getenv("PUBLIC_URL")
 if not PUBLIC_URL and os.getenv("RAILWAY_PUBLIC_DOMAIN"):
     PUBLIC_URL = f"https://{os.getenv('RAILWAY_PUBLIC_DOMAIN')}"
 if PUBLIC_URL:
     PUBLIC_URL = PUBLIC_URL.rstrip("/")
+    log.info(f"🌐 PUBLIC_URL: {PUBLIC_URL}")
 
 SECRET_TOKEN = hashlib.sha256(f"shiftflow:{BOT_TOKEN}".encode()).hexdigest()
 
 bot = create_bot()
 dp = create_dispatcher()
-polling_task: asyncio.Task | None = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global polling_task
-
+    # Создаём таблицы в БД
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     log.info("✅ База данных готова")
 
+    # Устанавливаем webhook только если есть PUBLIC_URL
     if PUBLIC_URL:
+        webhook_url = f"{PUBLIC_URL}/webhook"
         await bot.set_webhook(
-            url=f"{PUBLIC_URL}/webhook",
+            url=webhook_url,
             secret_token=SECRET_TOKEN,
             drop_pending_updates=True,
             allowed_updates=dp.resolve_used_update_types(),
         )
-        log.info(f"🔗 Webhook установлен: {PUBLIC_URL}/webhook")
-        log.info(f"🌐 Mini App: {PUBLIC_URL}")
+        log.info(f"🔗 Webhook установлен: {webhook_url}")
     else:
-        await bot.delete_webhook(drop_pending_updates=True)
-        polling_task = asyncio.create_task(dp.start_polling(bot))
-        log.info("🤖 Локальный режим: polling запущен")
+        log.info("⚠️ PUBLIC_URL не задан, webhook не установлен")
 
     yield
 
-    if polling_task:
-        polling_task.cancel()
+    # Очистка при остановке
     if PUBLIC_URL:
         await bot.delete_webhook()
     await bot.session.close()
@@ -76,26 +75,41 @@ app.include_router(api_router)
 
 @app.get("/health")
 async def health():
-    return {"status": "ok"}
+    log.info("✅ Health check запрошен")
+    return {"status": "ok", "port": PORT}
 
 
 @app.post("/webhook")
 async def telegram_webhook(request: Request):
-    if request.headers.get("X-Telegram-Bot-Api-Secret-Token") != SECRET_TOKEN:
+    secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token")
+    if secret != SECRET_TOKEN:
+        log.warning(f"❌ Неверный secret_token: {secret}")
         raise HTTPException(status_code=403, detail="Forbidden")
+    
     data = await request.json()
+    log.info(f"📩 Получен webhook: {data.get('update_id')}")
+    
     update = Update.model_validate(data, context={"bot": bot})
     await dp.feed_update(bot, update)
+    
     return JSONResponse({"ok": True})
 
 
+# Монтируем статические файлы
 app.mount("/static", StaticFiles(directory=WEBAPP_DIR), name="static")
 
 
 @app.get("/")
 async def index():
+    log.info("📄 Запрошена главная страница")
     return FileResponse(os.path.join(WEBAPP_DIR, "index.html"))
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=PORT, log_level="info")
+    log.info(f"🚀 Запуск uvicorn на 0.0.0.0:{PORT}")
+    uvicorn.run(
+        app,
+        host="0.0.0.0",
+        port=PORT,
+        log_level="info"
+    )
