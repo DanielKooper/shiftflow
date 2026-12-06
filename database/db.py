@@ -1,6 +1,6 @@
 import os
 import ssl
-from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
+from urllib.parse import urlparse, parse_qs, urlunparse
 from dotenv import load_dotenv
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase
@@ -12,9 +12,9 @@ def _normalize_url(url: str) -> tuple[str, dict]:
     """
     Нормализует DATABASE_URL для asyncpg:
     1. postgres:// -> postgresql+asyncpg://
-    2. Извлекает sslmode и channel_binding из query
-    3. Удаляет все остальные query-параметры (asyncpg их не понимает)
-    4. Возвращает (чистый URL, kwargs для engine)
+    2. Обрабатывает sslmode через SSL-контекст
+    3. Все остальные query-параметры (включая channel_binding) 
+       передаёт через server_settings
     """
     connect_args = {}
     server_settings = {}
@@ -29,7 +29,7 @@ def _normalize_url(url: str) -> tuple[str, dict]:
     parsed = urlparse(url)
     query_params = parse_qs(parsed.query)
     
-    # Обрабатываем sslmode
+    # Обрабатываем sslmode отдельно
     sslmode = query_params.pop("sslmode", [None])[0]
     if sslmode in ("require", "prefer", "verify-ca", "verify-full"):
         ctx = ssl.create_default_context()
@@ -37,13 +37,8 @@ def _normalize_url(url: str) -> tuple[str, dict]:
         ctx.verify_mode = ssl.CERT_REQUIRED if sslmode in ("verify-ca", "verify-full") else ssl.CERT_NONE
         connect_args["ssl"] = ctx
     
-    # Обрабатываем channel_binding
-    channel_binding = query_params.pop("channel_binding", [None])[0]
-    if channel_binding:
-        connect_args["channel_binding"] = channel_binding
-    
-    # Остальные параметры передаём как server_settings (PostgreSQL-специфичные)
-    # asyncpg принимает их через server_settings
+    # Все остальные параметры (включая channel_binding) 
+    # передаём через server_settings
     for key, values in query_params.items():
         if values:
             server_settings[key] = values[0]
