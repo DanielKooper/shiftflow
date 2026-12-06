@@ -1,63 +1,105 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="ru" data-theme="night" data-density="cozy">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>ShiftFlow</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>ShiftFlow — календарь смен</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Unbounded:wght@600;700;800&display=swap" rel="stylesheet">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <link rel="stylesheet" href="/static/style.css">
-<style>
-  .team-select{width:100%;padding:12px;margin-bottom:16px;border-radius:12px;background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.2);font-size:15px;outline:none}
-  .team-select option{background:#2b2350;color:#fff}
-  .error-banner{display:none;padding:12px 16px;margin-bottom:16px;border-radius:12px;background:rgba(239,68,68,.25);border:1px solid rgba(239,68,68,.5);font-size:14px}
-  .modal-delete{width:100%;padding:14px;margin-bottom:10px;border:none;border-radius:12px;background:rgba(239,68,68,.35);color:#fff;font-size:16px;font-weight:600;cursor:pointer}
-  .loader{text-align:center;opacity:.7;padding:16px;font-size:14px}
-</style>
 </head>
 <body>
-<div class="app-container">
-  <header class="app-header">
-    <h1 class="app-title">📅 ShiftFlow</h1>
-    <div class="user-info" id="userInfo">Загрузка...</div>
+
+<div class="cosmos" aria-hidden="true">
+  <div class="cosmos__mesh"></div>
+  <div class="cosmos__stars"></div>
+  <div class="aurora aurora--a"></div>
+  <div class="aurora aurora--b"></div>
+  <div class="aurora aurora--c"></div>
+  <div class="cosmos__grain"></div>
+</div>
+
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-cal" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="4"/><path d="M3 10h18M8 3v4M16 3v4"/><circle cx="8.5" cy="14.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="12.5" cy="14.5" r="1.4" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-wand" viewBox="0 0 24 24"><path d="M4 20l10-10M14.5 4.5l1 2 2 1-2 1-1 2-1-2-2-1 2-1zM19 12l.7 1.4 1.4.7-1.4.7-.7 1.4-.7-1.4-1.4-.7 1.4-.7zM6 4l.6 1.2L7.8 5.8 6.6 6.4 6 7.6 5.4 6.4 4.2 5.8 5.4 5.2z"/><path d="M13 11l3 3"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.4"/><path d="M2.8 20c.5-3.6 3-5.6 6.2-5.6s5.7 2 6.2 5.6"/><path d="M16.2 5.2a3.4 3.4 0 010 6.4M18 14.6c2.1.7 3.4 2.6 3.7 5.4"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></symbol>
+  <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3 12.5V5a2 2 0 012-2h7.5L21 11.5 12.5 20z"/><circle cx="7.8" cy="7.8" r="1.6"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="M14.5 5l-7 7 7 7"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="M9.5 5l7 7-7 7"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2.4M12 19.6V22M2 12h2.4M19.6 12H22M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M19.1 4.9l-1.7 1.7M6.6 17.4l-1.7 1.7"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.2A8.4 8.4 0 019.8 4 8.6 8.6 0 1020 14.2z"/></symbol>
+  <symbol id="i-dusk" viewBox="0 0 24 24"><path d="M3 18h18M6.5 18a5.5 5.5 0 0111 0M12 4v3M5 7l2 2M19 7l-2 2M2 21h20"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.6h5V7M6.5 7l1 13h9l1-13M10.5 11v5.5M13.5 11v5.5"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L20 8l-4-4L4 16z"/><path d="M14.5 5.5l4 4"/></symbol>
+  <symbol id="i-drag" viewBox="0 0 24 24"><circle cx="9" cy="6" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.5" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.5" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M4.5 12.5l5 5 10-11"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.6l1.3 2.6 2.9-.5 .5 2.9 2.6 1.3-1.6 2.4 1.6 2.4-2.6 1.3-.5 2.9-2.9-.5L12 21.4l-1.3-2.6-2.9.5-.5-2.9L4.7 15l1.6-2.4L4.7 10l2.6-1.3.5-2.9 2.9.5z"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M4 9h9.5a5.5 5.5 0 010 11H8"/><path d="M7.5 5L3.5 9l4 4"/></symbol>
+  <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.7" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9zM18.5 16l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></symbol>
+  <symbol id="i-select" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="M8 12.2l2.8 2.8L16.5 9"/></symbol>
+  <symbol id="i-filter" viewBox="0 0 24 24"><path d="M3 6h18M6.5 12h11M10 18h4"/></symbol>
+  <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6 3.8h12v17l-6-4.4-6 4.4z"/></symbol>
+  <symbol id="i-flame" viewBox="0 0 24 24"><path d="M12 3s5 4.2 5 9a5 5 0 01-10 0c0-2 1-3.4 1-3.4S9 11 10.5 11C10.5 8 12 3 12 3z"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6"/><path d="M12 7v5.4l3.4 2"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 11-2.6-5.9"/><path d="M20 4v4.5h-4.5"/></symbol>
+</svg>
+
+<div class="app" id="app">
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand__mark" aria-hidden="true">
+        <svg viewBox="0 0 44 44">
+          <defs>
+            <linearGradient id="gDay" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFD166"/><stop offset="1" stop-color="#FF7A3D"/></linearGradient>
+            <linearGradient id="gNight" x1="1" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#22D3EE"/><stop offset="1" stop-color="#7C5CFF"/></linearGradient>
+          </defs>
+          <circle cx="22" cy="22" r="19" fill="none" stroke="rgba(255,255,255,.16)" stroke-width="2"/>
+          <path d="M22 3a19 19 0 010 38z" fill="url(#gDay)" opacity=".92"/>
+          <path d="M22 41a19 19 0 010-38z" fill="url(#gNight)" opacity=".92"/>
+          <circle cx="22" cy="22" r="6.4" fill="var(--bg0)"/>
+          <circle cx="22" cy="22" r="2.6" fill="currentColor"/>
+        </svg>
+      </span>
+      <span class="brand__text">
+        <b>ShiftFlow</b>
+        <i id="brandSub">ритм твоих смен</i>
+      </span>
+    </div>
+    <div class="topbar__actions">
+      <span class="pill pill--demo" id="demoBadge" hidden>демо</span>
+      <button class="iconbtn" data-act="theme:cycle" id="themeBtn" aria-label="Сменить тему"><svg><use href="#i-moon"/></svg></button>
+      <button class="iconbtn" data-act="settings:open" aria-label="Настройки"><svg><use href="#i-gear"/></svg></button>
+    </div>
   </header>
 
-  <div class="error-banner" id="errorBanner"></div>
+  <nav class="rail" id="rail" aria-label="Разделы"></nav>
 
-  <nav class="mode-switcher">
-    <button class="mode-btn active" data-mode="personal">👤 Мой</button>
-    <button class="mode-btn" data-mode="team">👥 Команда</button>
-  </nav>
+  <main class="stage" id="stage">
+    <section class="view" data-view="calendar" id="v-calendar"></section>
+    <section class="view" data-view="pattern" id="v-pattern"></section>
+    <section class="view" data-view="team" id="v-team"></section>
+    <section class="view" data-view="types" id="v-types"></section>
+  </main>
 
-  <select class="team-select" id="teamSelect" style="display:none"></select>
+  <aside class="aside" id="aside">
+    <section class="view view--overview" data-view="overview" id="v-overview"></section>
+  </aside>
 
-  <div class="calendar-container glass-effect">
-    <div class="calendar-header">
-      <button class="nav-btn" id="prevMonth">◀️</button>
-      <h2 class="month-title" id="monthTitle">—</h2>
-      <button class="nav-btn" id="nextMonth">▶️</button>
-    </div>
-    <div class="weekdays">
-      <div class="weekday">Пн</div><div class="weekday">Вт</div><div class="weekday">Ср</div>
-      <div class="weekday">Чт</div><div class="weekday">Пт</div><div class="weekday">Сб</div><div class="weekday">Вс</div>
-    </div>
-    <div class="calendar-grid" id="calendarGrid"></div>
-    <div class="loader" id="loader">Загрузка...</div>
-  </div>
-
-  <div class="legend-container glass-effect" id="legendContainer" style="display:none">
-    <h3 class="legend-title">👥 Участники</h3>
-    <div class="legend-list" id="legendList"></div>
-  </div>
-
-  <div class="modal" id="shiftModal">
-    <div class="modal-content glass-effect">
-      <h3 class="modal-title" id="modalDate">Смена</h3>
-      <div class="shift-types" id="shiftTypes"></div>
-      <button class="modal-delete" id="deleteShift" style="display:none">🗑 Удалить смену</button>
-      <button class="modal-close" id="closeModal">Закрыть</button>
-    </div>
-  </div>
+  <nav class="tabbar" id="tabbar" aria-label="Разделы"></nav>
 </div>
+
+<div class="sheet-root" id="sheetRoot" hidden></div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
 <script src="/static/app.js"></script>
 </body>
 </html>
