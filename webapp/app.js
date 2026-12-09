@@ -1,5 +1,5 @@
 /* ============================================================
-   ShiftFlow Mini App — часы смен, автопаттерны, настройки.
+   ShiftFlow Mini App — рабочие часы без обеда и выходных.
    ============================================================ */
 (() => {
 'use strict';
@@ -9,7 +9,7 @@ const INIT = tg ? (tg.initData || '') : '';
 const DEV_ID = new URLSearchParams(location.search).get('user_id');
 const API = location.origin;
 
-const K = { set:'sf.settings', order:'sf.order', views:'sf.views', demo:'sf.demo.v2' };
+const K = { set:'sf.settings', order:'sf.order', views:'sf.views', demo:'sf.demo.v3' };
 const MONTHS = ['январь','февраль','март','апрель','май','июнь','июль','август','сентябрь','октябрь','ноябрь','декабрь'];
 const MONTHS_SHORT = ['янв','фев','мар','апр','май','июн','июл','авг','сен','окт','ноя','дек'];
 const WD = ['пн','вт','ср','чт','пт','сб','вс'];
@@ -17,7 +17,9 @@ const WD_FULL = ['понедельник','вторник','среда','чет�
 const PALETTE = ['#FFB020','#22D3EE','#34D399','#F0468C','#A78BFA','#60A5FA','#FB7185','#A3E635'];
 const EMOJI = ['☀️','🌙','🛌','🌴','⚡','🏥','🚑','🍽️','🚗','📦','🎓','🏋️','✈️','💻','🔧','🛡️','💤','🎉'];
 const HOURS_STEPS = [0,4,6,8,10,12,14,16,24];
+const BREAK_STEPS = [0,15,30,45,60,90,120];
 const REM_TIMES = ['08:00','12:00','18:00','20:00','21:00','22:00'];
+const REST_WORDS = ['выход','отдых','отсып','отгул','свобод','rest','off','dayoff'];
 
 const VIEWS = [
   { id:'calendar', icon:'i-cal',    label:'Календарь' },
@@ -28,29 +30,25 @@ const VIEWS = [
 ];
 
 const PRESETS = [
-  { id:'2x2', emoji:'☀️', title:'2 через 2', desc:'День 12ч · День 12ч · Вых · Вых',
-    types:[['День','☀️','#FFB020',12,'08:00'],['Выходной','🌴','#34D399',0,null]], cycle:[0,0,1,1] },
-  { id:'dnov', emoji:'🌙', title:'День / Ночь / Отсыпной / Выходной', desc:'12ч · 12ч · отдых · отдых',
-    types:[['День','☀️','#FFB020',12,'08:00'],['Ночь','🌙','#22D3EE',12,'20:00'],['Отсыпной','🛌','#A78BFA',0,null],['Выходной','🌴','#34D399',0,null]], cycle:[0,1,2,3] },
-  { id:'5x2', emoji:'⚡', title:'Пятидневка', desc:'5 × 8ч · два выходных',
-    types:[['Работа','⚡','#F0468C',8,'09:00'],['Выходной','🌴','#34D399',0,null]], cycle:[0,0,0,0,0,1,1] },
-  { id:'3x3', emoji:'🔧', title:'3 через 3', desc:'3 × 12ч · три свободных',
-    types:[['Смена','🔧','#60A5FA',12,'08:00'],['Выходной','🌴','#34D399',0,null]], cycle:[0,0,0,1,1,1] },
+  { id:'2x2', emoji:'☀️', title:'2 через 2', desc:'12 ч − 1 ч обед · два выходных',
+    types:[['День','☀️','#FFB020',12,60,'08:00'],['Выходной','🌴','#34D399',0,0,null]], cycle:[0,0,1,1] },
+  { id:'dnov', emoji:'🌙', title:'День / Ночь / Отсыпной / Выходной', desc:'12 ч − 1 ч · отдых · отдых',
+    types:[['День','☀️','#FFB020',12,60,'08:00'],['Ночь','🌙','#22D3EE',12,60,'20:00'],
+           ['Отсыпной','🛌','#A78BFA',0,0,null],['Выходной','🌴','#34D399',0,0,null]], cycle:[0,1,2,3] },
+  { id:'5x2', emoji:'⚡', title:'Пятидневка', desc:'8 ч − 1 ч обед · два выходных',
+    types:[['Работа','⚡','#F0468C',8,60,'09:00'],['Выходной','🌴','#34D399',0,0,null]], cycle:[0,0,0,0,0,1,1] },
+  { id:'3x3', emoji:'🔧', title:'3 через 3', desc:'12 ч − 45 мин · три свободных',
+    types:[['Смена','🔧','#60A5FA',12,45,'08:00'],['Выходной','🌴','#34D399',0,0,null]], cycle:[0,0,0,1,1,1] },
 ];
 
 const S = {
-  mode:'live', uid:null,
-  view:'calendar', cur:new Date(),
+  mode:'live', view:'calendar', cur:new Date(),
   teams:[], teamId:null, memberFilter:new Set(),
-  types:[], order:[],
-  cache:new Map(),
+  types:[], order:[], cache:new Map(),
   filter:new Set(), search:'', sort:'manual',
-  sel:{ on:false, days:new Set() },
-  saved:[],
+  sel:{ on:false, days:new Set() }, saved:[],
   pattern:{ cycle:[], start:iso(new Date()), length:'month', overwrite:true },
-  patterns:[],
-  range:1,
-  srv:null, zones:[],
+  patterns:[], range:1, srv:null, zones:[],
   set:{ theme:'night', density:'cozy', week:1, emoji:true, haptics:true, motion:true },
   sheetCtx:null, busy:false,
 };
@@ -66,13 +64,53 @@ function daysInMonth(y,m){ return new Date(y,m+1,0).getDate(); }
 function ck(y,m,scope,tid){ return `${y}-${m}-${scope}-${scope==='team'?(tid||0):0}`; }
 function plural(n,a,b,c){ const n10=n%10,n100=n%100; if(n10===1&&n100!==11)return a; if(n10>=2&&n10<=4&&(n100<10||n100>=20))return b; return c; }
 function rgba(hex,a){ const h=(hex||'#888888').replace('#',''); const n=parseInt(h.length===3?h.split('').map(c=>c+c).join(''):h,16); return `rgba(${(n>>16)&255},${(n>>8)&255},${n&255},${a})`; }
+function readableOn(hex){
+  const h=(hex||'#888888').replace('#','');
+  const n=parseInt(h.length===3?h.split('').map(c=>c+c).join(''):h,16);
+  const r=((n>>16)&255)/255, g=((n>>8)&255)/255, b=(n&255)/255;
+  const lin=v=>v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4);
+  const L=0.2126*lin(r)+0.7152*lin(g)+0.0722*lin(b);
+  return L>0.45?'#141018':'#FFFFFF';
+}
 function load(k,f){ try{ const v=localStorage.getItem(k); return v?JSON.parse(v):f; }catch(e){ return f; } }
 function save(k,v){ try{ localStorage.setItem(k,JSON.stringify(v)); }catch(e){} }
 function buzz(kind){ if(!S.set.haptics||!tg||!tg.HapticFeedback) return; try{ kind==='sel'?tg.HapticFeedback.selectionChanged():tg.HapticFeedback.notificationOccurred(kind); }catch(e){} }
 function typeById(id){ return S.types.find(t=>t.id===id); }
-function isRest(t){ return !t ? false : !!t.is_rest; }
-function hoursOf(t){ return t ? Number(t.hours||0) : 0; }
-function fmtH(h){ const n=Number(h||0); const s=(Math.round(n*10)/10).toLocaleString('ru-RU',{maximumFractionDigits:1}); return `${s} ч`; }
+
+/* --- рабочее время: единые правила --- */
+function grossOf(t){ return t?Math.max(0,Number(t.hours||0)):0; }
+function breakH(t){ if(!t) return 0; return Math.min(grossOf(t),Math.max(0,Number(t.break_minutes||0))/60); }
+function isRest(t){
+  if(!t) return false;
+  if(t.is_rest) return true;
+  if(grossOf(t)<=0) return true;
+  const n=String(t.name||'').toLowerCase();
+  return REST_WORDS.some(w=>n.includes(w));
+}
+function netOf(t){ return isRest(t)?0:Math.max(0,grossOf(t)-breakH(t)); }
+function fmtH(h){ const n=Number(h||0); return `${(Math.round(n*10)/10).toLocaleString('ru-RU',{maximumFractionDigits:1})} ч`; }
+function fmtMin(m){ m=Math.max(0,Math.round(Number(m||0))); if(!m) return 'без обеда';
+  if(m%60===0) return `${m/60} ч обед`; if(m>60) return `${Math.floor(m/60)} ч ${m%60} мин обед`; return `${m} мин обед`; }
+function breakLabel(m){ m=Math.max(0,Math.round(Number(m||0))); if(!m) return 'без обеда';
+  if(m<60) return `${m} мин`; return m%60===0?`${m/60} ч`:`${Math.floor(m/60)} ч ${m%60} м`; }
+function endTime(t){
+  if(!t||!t.start_time||grossOf(t)<=0) return null;
+  const [h,m]=String(t.start_time).split(':').map(Number);
+  if(Number.isNaN(h)) return null;
+  const total=h*60+(m||0)+Math.round(grossOf(t)*60);
+  return `${String(Math.floor(total/60)%24).padStart(2,'0')}:${String(total%60).padStart(2,'0')}${total>=1440?' +1д':''}`;
+}
+function summary(t){
+  if(isRest(t)) return 'выходной';
+  const g=grossOf(t), b=breakH(t);
+  return b>0?`${fmtH(g)} − ${fmtH(b)} = ${fmtH(netOf(t))}`:fmtH(netOf(t));
+}
+function cellLabel(entry){
+  const t=typeById(entry.type_id)||entry;
+  if(isRest(t)) return 'вых';
+  const n=entry.net_hours!=null?Number(entry.net_hours):netOf(t);
+  return fmtH(n);
+}
 function orderedTypes(){
   const map=new Map(S.types.map(t=>[t.id,t])); const out=[];
   S.order.forEach(id=>{ if(map.has(id)){ out.push(map.get(id)); map.delete(id); } });
@@ -84,18 +122,14 @@ function weekdayIdx(d){ return (d.getDay()+6)%7; }
 function startIdx(){ return S.set.week===1?0:6; }
 function itemOf(dateStr,tid){ const d=fromIso(dateStr); return {year:d.getFullYear(),month:d.getMonth()+1,day:d.getDate(),shift_type_id:tid}; }
 function keyOf(i){ return `${i.year}-${String(i.month).padStart(2,'0')}-${String(i.day).padStart(2,'0')}`; }
-function endTime(t){
-  if(!t||!t.start_time||!hoursOf(t)) return null;
-  const [h,m]=t.start_time.split(':').map(Number);
-  const total=h*60+m+Math.round(hoursOf(t)*60);
-  return `${String(Math.floor(total/60)%24).padStart(2,'0')}:${String(total%60).padStart(2,'0')}${total>=1440?' +1д':''}`;
-}
+function entryDTO(t){ return {emoji:t.emoji,name:t.name,color:t.color_hex,type_id:t.id,hours:grossOf(t),
+  break_minutes:Number(t.break_minutes||0),net_hours:netOf(t),is_rest:isRest(t),start_time:t.start_time||null}; }
 
 /* ---------- toast ---------- */
 function toast(text,{kind='ok',action=null,ttl=4200}={}){
   const box=$('toasts');
   const t=el('div',`toast toast--${kind}`);
-  const ic = kind==='err'?'i-x':kind==='info'?'i-spark':'i-check';
+  const ic=kind==='err'?'i-x':kind==='info'?'i-spark':'i-check';
   t.innerHTML=`<div class="toast__i"><svg><use href="#${ic}"/></svg></div><div class="toast__t">${esc(text)}</div>`;
   let done=false;
   const kill=()=>{ if(done)return; done=true; t.classList.add('out'); setTimeout(()=>t.remove(),240); };
@@ -114,13 +148,13 @@ const Demo = {
   data:null,
   init(){
     this.data=load(K.demo,null);
-    if(this.data&&this.data.v===2) return;
+    if(this.data&&this.data.v===3) return;
     const types=[
-      {id:1,name:'День',emoji:'☀️',color_hex:'#FFB020',hours:12,is_rest:false,start_time:'08:00'},
-      {id:2,name:'Ночь',emoji:'🌙',color_hex:'#22D3EE',hours:12,is_rest:false,start_time:'20:00'},
-      {id:3,name:'Отсыпной',emoji:'🛌',color_hex:'#A78BFA',hours:0,is_rest:true,start_time:null},
-      {id:4,name:'Выходной',emoji:'🌴',color_hex:'#34D399',hours:0,is_rest:true,start_time:null},
-      {id:5,name:'Подмена',emoji:'⚡',color_hex:'#F0468C',hours:8,is_rest:false,start_time:'09:00'},
+      {id:1,name:'День',emoji:'☀️',color_hex:'#FFB020',hours:12,break_minutes:60,is_rest:false,start_time:'08:00'},
+      {id:2,name:'Ночь',emoji:'🌙',color_hex:'#22D3EE',hours:12,break_minutes:60,is_rest:false,start_time:'20:00'},
+      {id:3,name:'Отсыпной',emoji:'🛌',color_hex:'#A78BFA',hours:0,break_minutes:0,is_rest:true,start_time:null},
+      {id:4,name:'Выходной',emoji:'🌴',color_hex:'#34D399',hours:0,break_minutes:0,is_rest:true,start_time:null},
+      {id:5,name:'Подмена',emoji:'⚡',color_hex:'#F0468C',hours:8,break_minutes:30,is_rest:false,start_time:'09:00'},
     ];
     const entries={}, now=new Date(), cycle=[1,2,3,4];
     for(let off=-3;off<=3;off++){
@@ -144,26 +178,33 @@ const Demo = {
         }
       }
     });
-    this.data={ v:2, seq:100, pseq:10, types, entries, team, patterns:[],
+    this.data={ v:3, seq:100, pseq:10, types, entries, team, patterns:[],
       settings:{timezone:'Europe/Moscow',week_start:1,reminder_enabled:false,reminder_time:'20:00'},
       teams:[{id:1,name:'Бригада №4'}],
       people:[{id:101,name:'Аня Ковалёва',username:'anya_k'},{id:102,name:'Максим Орлов',username:'max_orlov'},{id:103,name:'Лера Ким',username:'lera_kim'}] };
     save(K.demo,this.data);
   },
   persist(){ save(K.demo,this.data); },
-  obj(tid){ const t=this.data.types.find(x=>x.id===tid); return t?{emoji:t.emoji,name:t.name,color:t.color_hex,type_id:t.id,hours:t.hours,is_rest:t.is_rest,start_time:t.start_time}:null; },
+  t(id){ return this.data.types.find(x=>x.id===id); },
+  dto(t){ return t?{emoji:t.emoji,name:t.name,color:t.color_hex,type_id:t.id,hours:grossOf(t),
+    break_minutes:Number(t.break_minutes||0),net_hours:netOf(t),is_rest:isRest(t),start_time:t.start_time}:null; },
+  rows(y,m){ const out=[]; Object.keys(this.data.entries).forEach(k=>{ const dt=fromIso(k);
+    if(dt.getFullYear()===y&&dt.getMonth()===m){ const t=this.t(this.data.entries[k]); if(t) out.push([dt,t]); } }); return out; },
   stats(y,m){
-    const d=this.data, rows=[];
-    Object.keys(d.entries).forEach(k=>{ const dt=fromIso(k); if(dt.getFullYear()===y&&dt.getMonth()===m){ const t=d.types.find(x=>x.id===d.entries[k]); if(t) rows.push([dt,t]); } });
-    const prev=new Date(y,m-1,1); let prevHours=0;
-    Object.keys(d.entries).forEach(k=>{ const dt=fromIso(k); if(dt.getFullYear()===prev.getFullYear()&&dt.getMonth()===prev.getMonth()){ const t=d.types.find(x=>x.id===d.entries[k]); if(t) prevHours+=t.hours; } });
-    const by={}, weeks=[0,0,0,0,0]; let total=0,work=0,rest=0;
-    rows.forEach(([dt,t])=>{ total+=t.hours; t.is_rest?rest++:work++;
-      const it=by[t.id]||(by[t.id]={id:t.id,name:t.name,emoji:t.emoji,color:t.color_hex,hours_each:t.hours,count:0,hours:0,is_rest:t.is_rest});
-      it.count++; it.hours+=t.hours; weeks[Math.min(4,Math.floor((dt.getDate()-1)/7))]+=t.hours; });
-    return {year:y,month:m+1,total_hours:total,prev_hours:prevHours,delta_hours:total-prevHours,
-      shifts:rows.length,work_days:work,rest_days:rest,avg_hours:rows.length?total/rows.length:0,
-      by_type:Object.values(by).sort((a,b)=>b.hours-a.hours),weeks};
+    const rows=this.rows(y,m), prev=new Date(y,m-1,1), prevRows=this.rows(prev.getFullYear(),prev.getMonth());
+    const by={}, weeks=[0,0,0,0,0];
+    let net=0,gross=0,brk=0,work=0,rest=0;
+    rows.forEach(([dt,t])=>{
+      const n=netOf(t);
+      if(isRest(t)) rest++; else { work++; net+=n; gross+=grossOf(t); brk+=breakH(t); }
+      const it=by[t.id]||(by[t.id]={id:t.id,name:t.name,emoji:t.emoji,color:t.color_hex,is_rest:isRest(t),
+        hours_each:grossOf(t),break_minutes:Number(t.break_minutes||0),net_each:n,count:0,hours:0});
+      it.count++; it.hours+=n; weeks[Math.min(4,Math.floor((dt.getDate()-1)/7))]+=n;
+    });
+    const prevHours=prevRows.reduce((a,[,t])=>a+netOf(t),0);
+    return {year:y,month:m+1,total_hours:net,gross_hours:gross,break_hours:brk,prev_hours:prevHours,
+      delta_hours:net-prevHours,shifts:work,entries:rows.length,work_days:work,rest_days:rest,
+      avg_hours:work?net/work:0,by_type:Object.values(by).sort((a,b)=>b.hours-a.hours||b.count-a.count),weeks};
   },
   handle(path,opts){
     const d=this.data, body=opts&&opts.body?JSON.parse(opts.body):null;
@@ -175,20 +216,13 @@ const Demo = {
       return {...s,timezone_label:s.timezone.split('/').pop().replace('_',' '),utc_offset:'UTC+3',local_time:new Date().toTimeString().slice(0,5)};
     }
     if(p==='/api/timezones') return [
-      {id:'Europe/Kaliningrad',label:'Калининград',offset:'UTC+2'},
-      {id:'Europe/Moscow',label:'Москва',offset:'UTC+3'},
-      {id:'Europe/Samara',label:'Самара',offset:'UTC+4'},
-      {id:'Asia/Yekaterinburg',label:'Екатеринбург',offset:'UTC+5'},
-      {id:'Asia/Novosibirsk',label:'Новосибирск',offset:'UTC+7'},
-      {id:'Asia/Krasnoyarsk',label:'Красноярск',offset:'UTC+7'},
-      {id:'Asia/Irkutsk',label:'Иркутск',offset:'UTC+8'},
-      {id:'Asia/Vladivostok',label:'Владивосток',offset:'UTC+10'},
-      {id:'Europe/Kyiv',label:'Киев',offset:'UTC+2'},
-      {id:'Europe/Minsk',label:'Минск',offset:'UTC+3'},
-      {id:'Asia/Almaty',label:'Алматы',offset:'UTC+5'},
-      {id:'Asia/Dubai',label:'Дубай',offset:'UTC+4'},
-      {id:'Europe/Berlin',label:'Берлин',offset:'UTC+1'},
-      {id:'UTC',label:'UTC',offset:'UTC+0'}];
+      {id:'Europe/Kaliningrad',label:'Калининград',offset:'UTC+2'},{id:'Europe/Moscow',label:'Москва',offset:'UTC+3'},
+      {id:'Europe/Samara',label:'Самара',offset:'UTC+4'},{id:'Asia/Yekaterinburg',label:'Екатеринбург',offset:'UTC+5'},
+      {id:'Asia/Novosibirsk',label:'Новосибирск',offset:'UTC+7'},{id:'Asia/Krasnoyarsk',label:'Красноярск',offset:'UTC+7'},
+      {id:'Asia/Irkutsk',label:'Иркутск',offset:'UTC+8'},{id:'Asia/Vladivostok',label:'Владивосток',offset:'UTC+10'},
+      {id:'Europe/Kyiv',label:'Киев',offset:'UTC+2'},{id:'Europe/Minsk',label:'Минск',offset:'UTC+3'},
+      {id:'Asia/Almaty',label:'Алматы',offset:'UTC+5'},{id:'Asia/Dubai',label:'Дубай',offset:'UTC+4'},
+      {id:'Europe/Berlin',label:'Берлин',offset:'UTC+1'},{id:'UTC',label:'UTC',offset:'UTC+0'}];
     if(p==='/api/stats') return this.stats(+q.get('year'),+q.get('month')-1);
     if(p==='/api/teams') return d.teams.map(t=>({id:t.id,name:t.name}));
     if(p==='/api/patterns'){
@@ -204,7 +238,7 @@ const Demo = {
         const k=iso(dt);
         if(d.entries[k]&&!body.overwrite) continue;
         const tid=pat.cycle[i%pat.cycle.length];
-        d.entries[k]=tid; n++; hours+=(d.types.find(x=>x.id===tid)||{hours:0}).hours;
+        d.entries[k]=tid; n++; hours+=netOf(this.t(tid));
       }
       this.persist(); return {success:true,count:n,hours};
     }
@@ -212,40 +246,59 @@ const Demo = {
       const id=+p.split('/').pop(); d.patterns=d.patterns.filter(x=>x.id!==id); this.persist(); return {success:true};
     }
     if(p==='/api/shift-types'){
-      if(opts&&opts.method==='POST'){ const t={id:++d.seq,hours:0,is_rest:false,start_time:null,...body}; t.is_rest=body.is_rest||Number(body.hours||0)===0; d.types.push(t); this.persist(); return t; }
-      return d.types.map(t=>({...t}));
+      if(opts&&opts.method==='POST'){
+        const t={id:++d.seq,hours:0,break_minutes:0,is_rest:false,start_time:null,...body};
+        t.break_minutes=Math.min(Number(t.break_minutes||0),Math.round(Number(t.hours||0)*60));
+        t.is_rest=!!body.is_rest||Number(t.hours||0)===0;
+        d.types.push(t); this.persist(); return this.dto(t);
+      }
+      return d.types.map(t=>this.dto(t));
     }
     if(/^\/api\/shift-types\/\d+$/.test(p)){
       const id=+p.split('/').pop();
-      if(opts.method==='PATCH'){ const t=d.types.find(x=>x.id===id); Object.assign(t,body); this.persist(); return t; }
-      if(opts.method==='DELETE'){ d.types=d.types.filter(x=>x.id!==id); Object.keys(d.entries).forEach(k=>{ if(d.entries[k]===id) delete d.entries[k]; }); this.persist(); return {success:true}; }
+      if(opts.method==='PATCH'){
+        const t=this.t(id); Object.assign(t,body);
+        if(Number(t.hours||0)<=0) t.is_rest=true;
+        t.break_minutes=Math.max(0,Math.min(Number(t.break_minutes||0),Math.round(Number(t.hours||0)*60)));
+        this.persist(); return this.dto(t);
+      }
+      if(opts.method==='DELETE'){
+        d.types=d.types.filter(x=>x.id!==id);
+        Object.keys(d.entries).forEach(k=>{ if(d.entries[k]===id) delete d.entries[k]; });
+        this.persist(); return {success:true};
+      }
     }
     if(p==='/api/calendar'){
       const y=+q.get('year'), m=+q.get('month')-1, mode=q.get('mode')||'personal', shifts={};
       const inMonth=s=>{ const dt=fromIso(s); return dt.getFullYear()===y&&dt.getMonth()===m; };
       if(mode==='personal'){
-        Object.keys(d.entries).filter(inMonth).forEach(k=>{ const o=this.obj(d.entries[k]); if(o) shifts[k]=o; });
-        return {mode,shifts,legend:[],members:[]};
+        let total=0;
+        Object.keys(d.entries).filter(inMonth).forEach(k=>{ const o=this.dto(this.t(d.entries[k])); if(o){ shifts[k]=o; total+=o.net_hours; } });
+        return {mode,shifts,legend:[],members:[],total_net:total};
       }
       const legend=[], members=[{id:0,name:'Ты',username:'you'}].concat(d.people);
-      const mine=new Set();
-      Object.keys(d.entries).filter(inMonth).forEach(k=>{ const o=this.obj(d.entries[k]); if(o){ (shifts[k]=shifts[k]||[]).push({...o,user:'Ты',user_id:0}); mine.add(`${o.emoji} ${o.name}`); } });
+      let total=0; const mine=new Set();
+      Object.keys(d.entries).filter(inMonth).forEach(k=>{ const o=this.dto(this.t(d.entries[k]));
+        if(o){ (shifts[k]=shifts[k]||[]).push({...o,user:'Ты',user_id:0}); total+=o.net_hours; mine.add(`${o.emoji} ${o.name}`); } });
       legend.push({username:'Ты',shifts:[...mine].sort()});
       d.people.forEach(pr=>{
         const set=new Set();
         Object.keys(d.team[pr.id]||{}).filter(inMonth).forEach(k=>{
-          const o=this.obj(d.team[pr.id][k]); if(!o)return;
-          (shifts[k]=shifts[k]||[]).push({...o,user:pr.name,user_id:pr.id}); set.add(`${o.emoji} ${o.name}`);
+          const o=this.dto(this.t(d.team[pr.id][k])); if(!o)return;
+          (shifts[k]=shifts[k]||[]).push({...o,user:pr.name,user_id:pr.id}); total+=o.net_hours; set.add(`${o.emoji} ${o.name}`);
         });
         legend.push({username:pr.name,shifts:[...set].sort()});
       });
-      return {mode,shifts,legend,team:d.teams[0],members};
+      return {mode,shifts,legend,team:d.teams[0],members,total_net:total};
     }
-    if(p==='/api/set-shift'){ d.entries[keyOf(body)]=body.shift_type_id; this.persist(); return {success:true}; }
+    if(p==='/api/set-shift'){ d.entries[keyOf(body)]=body.shift_type_id; this.persist(); return {success:true,net_hours:netOf(this.t(body.shift_type_id))}; }
     if(p==='/api/delete-shift'){ delete d.entries[keyOf(body)]; this.persist(); return {success:true}; }
     if(p==='/api/bulk-shifts'){
-      body.items.forEach(it=>{ const k=keyOf(it); if(it.shift_type_id==null) delete d.entries[k]; else d.entries[k]=it.shift_type_id; });
-      this.persist(); return {success:true,count:body.items.length};
+      let hours=0;
+      body.items.forEach(it=>{ const k=keyOf(it);
+        if(it.shift_type_id==null) delete d.entries[k];
+        else { d.entries[k]=it.shift_type_id; hours+=netOf(this.t(it.shift_type_id)); } });
+      this.persist(); return {success:true,count:body.items.length,hours};
     }
     throw new Error('Демо: неизвестный запрос '+p);
   }
@@ -304,10 +357,7 @@ function setLocal(dateStr,arr,y,m){
 }
 async function refreshTypes(){ S.types=await raw('/api/shift-types'); syncOrder(); }
 async function refreshTeams(){ S.teams=await raw('/api/teams'); if(!S.teamId&&S.teams.length) S.teamId=S.teams[0].id; }
-async function refreshSettings(){
-  S.srv=await raw('/api/settings');
-  if(S.srv&&S.srv.week_start!=null){ S.set.week=S.srv.week_start; save(K.set,S.set); }
-}
+async function refreshSettings(){ S.srv=await raw('/api/settings'); if(S.srv&&S.srv.week_start!=null){ S.set.week=S.srv.week_start; save(K.set,S.set); } }
 async function refreshPatterns(){ try{ S.patterns=await raw('/api/patterns'); }catch(e){ S.patterns=[]; } }
 async function patchSettings(patch){
   S.srv=await raw('/api/settings',{method:'PATCH',body:JSON.stringify(patch)});
@@ -316,10 +366,11 @@ async function patchSettings(patch){
 }
 function invalidate(y,m){ [...S.cache.keys()].forEach(k=>{ if(k.startsWith(`${y}-${m}-`)) S.cache.delete(k); }); }
 function invalidateAll(){ S.cache.clear(); }
-function monthHours(y,m){
-  const e=peek(y,m,'personal').entries; let h=0,n=0;
-  Object.values(e).forEach(a=>{ const t=typeById(a[0].type_id); if(t){ h+=hoursOf(t); n++; } });
-  return {hours:h,count:n};
+function monthTotals(y,m){
+  const e=peek(y,m,'personal').entries; let net=0,work=0,rest=0,brk=0;
+  Object.values(e).forEach(a=>{ const t=typeById(a[0].type_id)||a[0];
+    if(isRest(t)) rest++; else { work++; net+=netOf(t); brk+=breakH(t); } });
+  return {net,work,rest,brk};
 }
 
 /* ============================================================
@@ -342,7 +393,7 @@ function buildNav(){
 function syncNav(){
   document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('is-active',b.dataset.view===S.view));
   document.querySelectorAll('.view').forEach(v=>v.classList.toggle('is-active',v.dataset.view===S.view));
-  const subs={calendar:'ритм твоих смен',pattern:'автографик за секунды',team:'общий календарь',types:'смены и часы',overview:'часы и аналитика'};
+  const subs={calendar:'ритм твоих смен',pattern:'автографик за секунды',team:'общий календарь',types:'смены, часы, обед',overview:'рабочие часы'};
   $('brandSub').textContent=subs[S.view]||'';
 }
 function mount(view){
@@ -397,10 +448,9 @@ function weekdayRow(){
 }
 function paintCalendar(){
   const y=S.cur.getFullYear(), m=S.cur.getMonth();
-  const data=peek(y,m,'personal');
-  const {hours,count}=monthHours(y,m);
+  const data=peek(y,m,'personal'), tot=monthTotals(y,m);
   $('calTitle').textContent=MONTHS[m];
-  $('calSub').textContent=`${y} · ${count} ${plural(count,'смена','смены','смен')} · ${fmtH(hours)}`;
+  $('calSub').textContent=`${y} · ${fmtH(tot.net)} рабочих · ${tot.work} смен · ${tot.rest} вых`;
 
   $('yearStrip').innerHTML=MONTHS_SHORT.map((n,i)=>{
     const c=S.cache.get(ck(y,i,'personal'));
@@ -412,17 +462,16 @@ function paintCalendar(){
 
   const fkey=[...S.filter].sort().join();
   $('savedRow').innerHTML=S.saved.map(v=>`<span class="chip ${[...v.ids].sort().join()===fkey&&fkey?'is-on':''}" data-act="view:apply" data-id="${v.id}">${esc(v.name)}<span class="chip__x" data-act="view:del" data-id="${v.id}"><svg><use href="#i-x"/></svg></span></span>`).join('')
-    + (S.saved.length?`<button class="chip" data-act="view:save"><svg style="width:14px;height:14px"><use href="#i-bookmark"/></svg> Сохранить вид</button>`:'');
-  $('savedRow').style.display='flex';
+    +`<button class="chip" data-act="view:save"><svg style="width:14px;height:14px"><use href="#i-bookmark"/></svg> Сохранить вид</button>`;
 
   const types=orderedTypes();
   $('filterRow').style.display=types.length?'flex':'none';
   $('filterRow').innerHTML=types.length?`<button class="chip ${S.filter.size===0?'is-on':''}" data-act="f:all"><svg style="width:14px;height:14px"><use href="#i-filter"/></svg> Все</button>`+
-    types.map(t=>`<button class="chip ${S.filter.has(t.id)?'is-on':''}" data-act="f:type" data-id="${t.id}"><i class="dot" style="background:${t.color_hex}"></i>${esc(t.name)}${hoursOf(t)?` · ${fmtH(hoursOf(t))}`:''}</button>`).join(''):'';
+    types.map(t=>`<button class="chip ${S.filter.has(t.id)?'is-on':''}" data-act="f:type" data-id="${t.id}"><i class="dot" style="background:${t.color_hex}"></i>${esc(t.name)} · ${isRest(t)?'вых':fmtH(netOf(t))}</button>`).join(''):'';
 
   $('calWd').innerHTML=weekdayRow();
   $('calGrid').innerHTML=gridHTML(y,m,data.entries,'personal');
-  $('calLegend').innerHTML=types.map(t=>`<span class="lg"><i style="background:${t.color_hex}"></i>${t.emoji} ${esc(t.name)} · ${t.is_rest?'вых':fmtH(hoursOf(t))}</span>`).join('');
+  $('calLegend').innerHTML=types.map(t=>`<span class="lg"><i style="background:${t.color_hex}"></i>${t.emoji} ${esc(t.name)} · ${isRest(t)?'вых':fmtH(netOf(t))}</span>`).join('');
   $('selBtn').classList.toggle('is-on',S.sel.on);
   paintBulk();
 }
@@ -432,25 +481,24 @@ function gridHTML(y,m,entries,scope){
   for(let i=0;i<off;i++) cells.push('<div class="cell cell--empty"></div>');
   for(let d=1;d<=n;d++){
     const dt=new Date(y,m,d), key=iso(dt), arr=entries[key]||[];
-    let cls='cell', style='', inner='';
+    let cls='cell', style='', inner=`<span class="cell__n">${d}</span>`;
     if(weekdayIdx(dt)>=5) cls+=' we';
     if(key===today) cls+=' today';
     if(S.sel.on&&scope==='personal'&&S.sel.days.has(key)) cls+=' sel';
-    if(arr.length){
-      if(scope==='personal'){
-        const t=arr[0]; cls+=' has';
-        style=`background:${rgba(t.color,.24)};border-color:${rgba(t.color,.75)}`;
-        const meta=t.is_rest?'вых':(t.hours?fmtH(t.hours):esc(t.name));
-        inner=`<span class="cell__n">${d}</span>${S.set.emoji?`<span class="cell__e">${t.emoji}</span>`:''}<span class="cell__nm">${meta}</span>`;
-        if(S.filter.size&&!S.filter.has(t.type_id)) cls+=' dim';
-      }else{
-        const dots=arr.slice(0,3).map(x=>`<i style="background:${x.color}"></i>`).join('');
-        style=`background:${rgba(arr[0].color,.16)};border-color:${rgba(arr[0].color,.5)}`;
-        inner=`<span class="cell__n">${d}</span><span class="cell__multi">${dots}${arr.length>3?`<em>+${arr.length-3}</em>`:''}</span>`;
-        if(S.memberFilter.size&&!arr.some(x=>S.memberFilter.has(x.user_id))) cls+=' dim';
-      }
+
+    if(arr.length&&scope==='personal'){
+      const e=arr[0], t=typeById(e.type_id)||e;
+      const color=t.color_hex||e.color;
+      cls+=' has';
+      style=`--c:${color};--ci:${readableOn(color)}`;
+      inner+=`<span class="cell__chip">${S.set.emoji?`<span class="cell__e">${e.emoji}</span>`:''}<span class="cell__nm">${cellLabel(e)}</span></span>`;
+      if(S.filter.size&&!S.filter.has(e.type_id)) cls+=' dim';
+    }else if(arr.length){
+      cls+=' multi';
+      const bars=arr.slice(0,3).map(x=>`<i style="background:${x.color}"></i>`).join('');
+      inner+=`<span class="cell__stack">${bars}</span>${arr.length>3?`<span class="cell__more">+${arr.length-3}</span>`:''}`;
+      if(S.memberFilter.size&&!arr.some(x=>S.memberFilter.has(x.user_id))) cls+=' dim';
     }else{
-      inner=`<span class="cell__n">${d}</span>`;
       if(scope==='personal'&&S.filter.size) cls+=' dim';
       if(scope==='team'&&S.memberFilter.size) cls+=' dim';
     }
@@ -462,7 +510,6 @@ function paintBulk(){
   const host=$('bulkHost'); if(!host) return;
   if(!S.sel.on){ host.innerHTML=''; return; }
   const n=S.sel.days.size;
-  let hours=0;
   host.innerHTML=`<div class="bulkbar">
     <b>${n} ${plural(n,'день','дня','дней')}</b><div class="spacer"></div>
     <button class="btn btn--sm" data-act="sel:invert">Инвертировать</button>
@@ -475,7 +522,7 @@ function paintBulk(){
 /* ---------- pattern ---------- */
 function tplPattern(){
   return `
-  <div class="monthhead"><div class="monthhead__title"><h2>Автографик</h2><p>Цикл смен и часы на месяцы вперёд</p></div></div>
+  <div class="monthhead"><div class="monthhead__title"><h2>Автографик</h2><p>Цикл смен и рабочие часы</p></div></div>
   <div class="card pad">
     <div class="sec-title" style="margin-top:0"><h3>Цикл смен</h3><span class="tiny muted" id="cycleLen"></span></div>
     <div class="cycle" id="cycle"></div>
@@ -496,8 +543,7 @@ function tplPattern(){
         <select class="select" id="pLen" data-field="p:len">
           <option value="month">До конца месяца</option><option value="3">3 месяца</option>
           <option value="6">6 месяцев</option><option value="12">12 месяцев</option>
-        </select>
-      </div>
+        </select></div>
     </div>
     <div class="switch" style="margin-top:6px">
       <span class="switch__label"><b>Перезаписывать занятое</b><i>Иначе пропускаем дни со сменой</i></span>
@@ -535,39 +581,40 @@ function patternItems(){
 }
 function paintPattern(){
   const c=S.pattern.cycle;
-  const cycHours=c.reduce((a,id)=>a+hoursOf(typeById(id)),0);
+  const cycHours=c.reduce((a,id)=>a+netOf(typeById(id)),0);
   $('cycleLen').textContent=c.length?`${c.length} ${plural(c.length,'шаг','шага','шагов')} · ${fmtH(cycHours)}`:'пусто';
   $('cycle').innerHTML=c.map((tid,i)=>{
     const t=typeById(tid); if(!t) return '';
-    return `<div class="slot" data-slot="${i}" style="background:${rgba(t.color_hex,.28)};border-color:${rgba(t.color_hex,.8)}">
+    return `<div class="slot" data-slot="${i}" style="--c:${t.color_hex};--ci:${readableOn(t.color_hex)}">
       <span class="slot__i">${i+1}</span><span class="slot__e">${t.emoji}</span>
-      <span class="slot__n">${esc(t.name)}</span><span class="slot__h">${t.is_rest?'вых':fmtH(hoursOf(t))}</span>
+      <span class="slot__n">${esc(t.name)}</span><span class="slot__h">${isRest(t)?'вых':fmtH(netOf(t))}</span>
       <button class="slot__x" data-act="p:rm" data-i="${i}" aria-label="Убрать шаг"><svg><use href="#i-x"/></svg></button></div>`;
   }).join('')+`<button class="slot slot--add" data-act="p:add" aria-label="Добавить шаг"><svg style="width:22px;height:22px"><use href="#i-plus"/></svg></button>`;
   $('presetRow').innerHTML=PRESETS.map(p=>`<button class="chip" data-act="p:preset" data-id="${p.id}">${p.emoji} ${esc(p.title)}</button>`).join('');
 
   $('patList').innerHTML=S.patterns.length?`<div class="typelist" style="margin-top:0">${S.patterns.map(p=>{
     const signs=p.cycle.map(id=>{const t=typeById(id);return t?t.emoji:'⚠️';}).join(' ');
-    const h=p.cycle.reduce((a,id)=>a+hoursOf(typeById(id)),0);
+    const h=p.cycle.reduce((a,id)=>a+netOf(typeById(id)),0);
     return `<div class="trow"><span class="trow__sw" style="background:var(--surface-2);border:1px solid var(--line)">🔁</span>
       <span class="trow__meta"><b>${esc(p.name)}</b><span>${signs} · ${fmtH(h)} за цикл</span></span>
       <span class="trow__acts">
         <button class="iconbtn" data-act="p:run" data-id="${p.id}" aria-label="Применить"><svg><use href="#i-spark"/></svg></button>
-        <button class="iconbtn" data-act="p:load" data-id="${p.id}" aria-label="Загрузить в конструктор"><svg><use href="#i-edit"/></svg></button>
+        <button class="iconbtn" data-act="p:load" data-id="${p.id}" aria-label="Загрузить"><svg><use href="#i-edit"/></svg></button>
         <button class="iconbtn" data-act="p:del" data-id="${p.id}" aria-label="Удалить"><svg><use href="#i-trash"/></svg></button>
       </span></div>`;
-  }).join('')}</div>`:'<p class="tiny muted">Собери цикл выше и нажми «Сохранить цикл» — потом применишь его в один тап.</p>';
+  }).join('')}</div>`:'<p class="tiny muted">Собери цикл выше и сохрани — потом применишь в один тап.</p>';
 
   $('pStart').value=S.pattern.start; $('pLen').value=S.pattern.length;
   $('pOver').classList.toggle('is-on',S.pattern.overwrite);
   const {start}=patternRange();
   $('pPreview').innerHTML=Array.from({length:21},(_,i)=>{
     const d=addDays(start,i), t=c.length?typeById(c[i%c.length]):null;
-    return `<div class="pv ${weekdayIdx(d)>=5?'we':''}" style="${t?`background:${rgba(t.color_hex,.26)};border-color:${rgba(t.color_hex,.7)}`:''}"><b>${d.getDate()}</b><span>${t?t.emoji:'·'}</span></div>`;
+    return `<div class="pv ${weekdayIdx(d)>=5?'we':''}" style="${t?`background:${rgba(t.color_hex,.3)};border-color:${t.color_hex}`:''}"><b>${d.getDate()}</b><span>${t?t.emoji:'·'}</span></div>`;
   }).join('');
   const items=patternItems();
-  const totalH=items.reduce((a,i)=>a+hoursOf(typeById(i.shift_type_id)),0);
-  $('pSummary').textContent=items.length?`${items.length} ${plural(items.length,'день','дня','дней')} · ${fmtH(totalH)}`:'первые 21 день';
+  const totalH=items.reduce((a,i)=>a+netOf(typeById(i.shift_type_id)),0);
+  const workN=items.filter(i=>!isRest(typeById(i.shift_type_id))).length;
+  $('pSummary').textContent=items.length?`${workN} рабочих · ${fmtH(totalH)}`:'первые 21 день';
   const btn=$('pApply');
   btn.disabled=!items.length||S.busy;
   btn.querySelector('span').textContent=items.length?`Заполнить ${items.length} ${plural(items.length,'день','дня','дней')} · ${fmtH(totalH)}`:'Добавь смены в цикл';
@@ -605,34 +652,33 @@ function paintTeam(){
   const data=peek(y,m,'team',S.teamId);
   const team=S.teams.find(t=>t.id===S.teamId)||S.teams[0];
   $('teamTitle').textContent=team.name;
-  let teamHours=0;
-  Object.values(data.entries).forEach(a=>a.forEach(x=>{ teamHours+=Number(x.hours||0); }));
-  const cnt=Object.keys(data.entries).length;
-  $('teamSub').textContent=`${MONTHS[m]} ${y} · ${cnt} ${plural(cnt,'день','дня','дней')} · ${fmtH(teamHours)} у всех`;
+  const perMember={}; let teamNet=0;
+  Object.values(data.entries).forEach(a=>a.forEach(x=>{
+    const t=typeById(x.type_id)||x; const n=netOf(t);
+    perMember[x.user_id]=(perMember[x.user_id]||0)+n; teamNet+=n;
+  }));
+  $('teamSub').textContent=`${MONTHS[m]} ${y} · ${fmtH(teamNet)} рабочих у всех`;
   const members=data.members||[];
-  const perMember={};
-  Object.values(data.entries).forEach(a=>a.forEach(x=>{ perMember[x.user_id]=(perMember[x.user_id]||0)+Number(x.hours||0); }));
   host.innerHTML=`
     <div class="field" style="margin-bottom:12px"><label>Команда</label>
       <select class="select" data-field="team">${S.teams.map(t=>`<option value="${t.id}" ${t.id===S.teamId?'selected':''}>${esc(t.name)}</option>`).join('')}</select>
     </div>
-    ${members.length?`<div class="scrollx">${members.map(p=>`<button class="chip ${S.memberFilter.has(p.id)?'is-on':''}" data-act="tm:filter" data-id="${p.id}">${esc(p.name||p.username||('id'+p.id))}${perMember[p.id]?` · ${fmtH(perMember[p.id])}`:''}</button>`).join('')}</div>`:''}
+    ${members.length?`<div class="scrollx">${members.map(p=>`<button class="chip ${S.memberFilter.has(p.id)?'is-on':''}" data-act="tm:filter" data-id="${p.id}">${esc(p.name||p.username||('id'+p.id))} · ${fmtH(perMember[p.id]||0)}</button>`).join('')}</div>`:''}
     <div class="card gridwrap">
       <div class="weekdays">${weekdayRow()}</div>
       <div class="grid">${gridHTML(y,m,data.entries,'team')}</div>
     </div>
-    <div class="sec-title"><h3>Часы участников</h3></div>
+    <div class="sec-title"><h3>Рабочие часы участников</h3></div>
     <div class="typelist">${members.map((p,i)=>`<div class="member">
       <div class="avatar" style="background:linear-gradient(140deg,${PALETTE[i%PALETTE.length]},${PALETTE[(i+3)%PALETTE.length]})">${esc((p.name||p.username||'?')[0].toUpperCase())}</div>
       <div class="member__meta"><b>${esc(p.name||p.username)}</b><span>${fmtH(perMember[p.id]||0)} в этом месяце</span></div>
-      <div class="member__dots">${(data.legend.find(l=>l.username===(p.name||p.username))||{shifts:[]}).shifts.slice(0,3).map(s=>`<i style="background:${(S.types.find(t=>t.emoji===s.split(' ')[0])||{}).color_hex||PALETTE[i%PALETTE.length]}"></i>`).join('')}</div>
     </div>`).join('')||'<p class="tiny muted">Пока никто не отметил смены.</p>'}</div>`;
 }
 
 /* ---------- types ---------- */
 function tplTypes(){
   return `
-  <div class="monthhead"><div class="monthhead__title"><h2>Смены</h2><p>Знак, цвет и длительность</p></div>
+  <div class="monthhead"><div class="monthhead__title"><h2>Смены</h2><p>Длительность и обед</p></div>
     <button class="btn btn--primary btn--sm" data-act="t:new"><svg><use href="#i-plus"/></svg> Новая</button>
   </div>
   <div class="row" style="gap:8px">
@@ -655,7 +701,7 @@ function paintTypes(){
   if(!S.types.length){
     host.innerHTML=`<div class="card empty" style="margin-top:14px">
       <div class="empty__art">🎨</div><h3>Ни одной смены</h3>
-      <p>Начни с шаблона — типы с часами создадутся сами, а автографик заполнит месяцы.</p>
+      <p>Начни с шаблона — смены с часами и обедом создадутся сами.</p>
       <div class="presets">${PRESETS.map(p=>`<button class="preset" data-act="p:preset" data-id="${p.id}"><span class="preset__e">${p.emoji}</span><span class="preset__m"><b>${esc(p.title)}</b><span>${esc(p.desc)}</span></span><svg><use href="#i-right"/></svg></button>`).join('')}</div>
       <button class="btn btn--block" style="margin-top:12px" data-act="t:new"><svg><use href="#i-plus"/></svg> Создать вручную</button>
     </div>`;
@@ -664,24 +710,23 @@ function paintTypes(){
   const use=usageMap();
   let list=orderedTypes();
   if(S.sort==='name') list=[...list].sort((a,b)=>a.name.localeCompare(b.name,'ru'));
-  if(S.sort==='hours') list=[...list].sort((a,b)=>hoursOf(b)-hoursOf(a));
+  if(S.sort==='hours') list=[...list].sort((a,b)=>netOf(b)-netOf(a));
   if(S.sort==='usage') list=[...list].sort((a,b)=>(use[b.id]||0)-(use[a.id]||0));
   const q=S.search.trim().toLowerCase();
   if(q) list=list.filter(t=>t.name.toLowerCase().includes(q));
   const draggable=S.sort==='manual'&&!q;
-  const totalEach=S.types.reduce((a,t)=>a+hoursOf(t),0);
   host.innerHTML=`<div class="typelist" id="typeList">${list.map(t=>`
     <div class="trow" data-row="${t.id}">
       ${draggable?`<span class="trow__handle" data-handle aria-hidden="true"><svg><use href="#i-drag"/></svg></span>`:''}
-      <span class="trow__sw" style="background:${rgba(t.color_hex,.28)};border:1px solid ${rgba(t.color_hex,.7)}">${t.emoji}</span>
-      <span class="trow__meta"><b>${esc(t.name)} ${t.is_rest?'<span class="badge-rest">выходной</span>':`<span class="badge-hours">${fmtH(hoursOf(t))}</span>`}</b>
-        <span>${use[t.id]||0} ${plural(use[t.id]||0,'отметка','отметки','отметок')}${t.start_time?` · с ${t.start_time}`:''}${endTime(t)?` до ${endTime(t)}`:''}</span></span>
+      <span class="trow__sw" style="background:${t.color_hex};color:${readableOn(t.color_hex)}">${t.emoji}</span>
+      <span class="trow__meta"><b>${esc(t.name)} ${isRest(t)?'<span class="badge-rest">выходной</span>':`<span class="badge-hours">${fmtH(netOf(t))}</span>`}</b>
+        <span>${isRest(t)?'в зачёт не идёт':`${fmtH(grossOf(t))} − ${fmtMin(Number(t.break_minutes||0))}`}${t.start_time?` · ${t.start_time}${endTime(t)?'–'+endTime(t):''}`:''}</span></span>
       <span class="trow__acts">
         <button class="iconbtn" data-act="t:edit" data-id="${t.id}" aria-label="Изменить"><svg><use href="#i-edit"/></svg></button>
         <button class="iconbtn" data-act="t:del" data-id="${t.id}" aria-label="Удалить"><svg><use href="#i-trash"/></svg></button>
       </span>
     </div>`).join('')||'<p class="tiny muted" style="padding:14px 2px">Ничего не найдено.</p>'}</div>
-    <p class="tiny muted" style="margin:12px 2px">Суммарно в наборе: ${fmtH(totalEach)}. ${draggable?'Перетаскивай за ⠿ — порядок сохранится.':''}</p>`;
+    <p class="tiny muted" style="margin:12px 2px">Обед вычитается из часов, выходные не считаются. ${draggable?'Перетаскивай за ⠿.':''}</p>`;
   if(draggable){
     bindDrag($('typeList'),'.trow','y',order=>{
       const ids=order.map(Number).filter(id=>S.types.some(t=>t.id===id));
@@ -702,10 +747,10 @@ function paintOverview(){
     const c=S.cache.get(ck(d.getFullYear(),d.getMonth(),'personal'));
     if(c) Object.assign(entries,c.entries);
   }
-  const counts={}; let work=0,rest=0,hours=0;
-  Object.values(entries).forEach(a=>{ const t=typeById(a[0].type_id); if(!t)return;
-    counts[t.id]=(counts[t.id]||0)+1; hours+=hoursOf(t); isRest(t)?rest++:work++; });
-  const total=work+rest;
+  const counts={}; let work=0,rest=0,hours=0,brk=0;
+  Object.values(entries).forEach(a=>{ const t=typeById(a[0].type_id)||a[0]; if(!t)return;
+    counts[t.id]=(counts[t.id]||0)+1;
+    if(isRest(t)) rest++; else { work++; hours+=netOf(t); brk+=breakH(t); } });
   const keys=Object.keys(entries).sort();
   let best=0,run=0,prev=null;
   keys.forEach(k=>{ const t=typeById(entries[k][0].type_id); if(!t)return;
@@ -715,13 +760,15 @@ function paintOverview(){
   let next=null;
   for(let i=0;i<120;i++){ const d=addDays(today,i), c=S.cache.get(ck(d.getFullYear(),d.getMonth(),'personal'));
     if(!c) continue; const a=c.entries[iso(d)]; if(a){ const t=typeById(a[0].type_id); if(t&&!isRest(t)){ next={d,t,i}; break; } } }
-  const list=Object.keys(counts).map(id=>({t:typeById(+id),n:counts[id]})).filter(x=>x.t).sort((a,b)=>b.n-a.n);
-  const max=list.length?list[0].n:1;
+  const list=Object.keys(counts).map(id=>({t:typeById(+id),n:counts[id]})).filter(x=>x.t);
+  const workList=list.filter(x=>!isRest(x.t)).sort((a,b)=>b.n*netOf(b.t)-a.n*netOf(a.t));
   const R=52,C=2*Math.PI*R; let acc=0;
-  const rings=list.map(x=>{ const frac=x.n/(total||1);
+  const totalDays=work+rest;
+  const rings=list.sort((a,b)=>b.n-a.n).map(x=>{ const frac=x.n/(totalDays||1);
     const seg=`<circle cx="66" cy="66" r="${R}" stroke="${x.t.color_hex}" stroke-dasharray="${(frac*C).toFixed(2)} ${C.toFixed(2)}" stroke-dashoffset="${(-acc*C).toFixed(2)}" fill="none"/>`;
     acc+=frac; return seg; }).join('');
-  const mh=monthHours(S.cur.getFullYear(),S.cur.getMonth());
+  const mh=monthTotals(S.cur.getFullYear(),S.cur.getMonth());
+  const maxH=Math.max(...workList.map(x=>x.n*netOf(x.t)),1);
   host.innerHTML=`
     <div class="sec-title" style="margin-top:0"><h3>Обзор</h3>
       <div class="segment" style="padding:3px">
@@ -729,34 +776,33 @@ function paintOverview(){
       </div>
     </div>
     <button class="hourscard" data-act="hours:open">
-      <span class="hourscard__l"><span class="tiny muted">Часы за ${MONTHS[S.cur.getMonth()]}</span>
-        <b>${fmtH(mh.hours)}</b>
-        <i>${mh.count} ${plural(mh.count,'смена','смены','смен')} · нажми для разбора</i></span>
+      <span class="hourscard__l"><span class="tiny muted">Рабочие часы за ${MONTHS[S.cur.getMonth()]}</span>
+        <b>${fmtH(mh.net)}</b>
+        <i>${mh.work} смен · ${mh.rest} вых${mh.brk?` · обед ${fmtH(mh.brk)}`:''}</i></span>
       <span class="hourscard__r"><svg><use href="#i-right"/></svg></span>
     </button>
     <div class="kpis" style="margin-top:10px">
-      <div class="kpi kpi--a"><span>Смен</span><b>${total}</b><i>за ${S.range} ${plural(S.range,'месяц','месяца','месяцев')}</i></div>
-      <div class="kpi kpi--b"><span>Часы</span><b>${Math.round(hours)}</b><i>${fmtH(hours)} всего</i></div>
-      <div class="kpi kpi--c"><span>Выходных</span><b>${rest}</b><i>восстановление</i></div>
+      <div class="kpi kpi--a"><span>Рабочих смен</span><b>${work}</b><i>за ${S.range} ${plural(S.range,'месяц','месяца','месяцев')}</i></div>
+      <div class="kpi kpi--b"><span>Часы</span><b>${Math.round(hours)}</b><i>${fmtH(hours)} без обеда</i></div>
+      <div class="kpi kpi--c"><span>Выходных</span><b>${rest}</b><i>в зачёт не идут</i></div>
       <div class="kpi kpi--d"><span>Серия</span><b>${best}</b><i>${plural(best,'день','дня','дней')} подряд</i></div>
     </div>
-    ${next?`<div class="nextcard" style="margin-top:12px"><span class="nextcard__e">${next.t.emoji}</span><div><b>${esc(next.t.name)} · ${fmtDate(next.d)}</b><span>${next.i===0?'сегодня':next.i===1?'завтра':`через ${next.i} ${plural(next.i,'день','дня','дней')}`}${next.t.start_time?` · с ${next.t.start_time}`:''} · ${fmtH(hoursOf(next.t))}</span></div></div>`:''}
-    <div class="sec-title"><h3>Распределение дней</h3></div>
+    ${next?`<div class="nextcard" style="margin-top:12px"><span class="nextcard__e">${next.t.emoji}</span><div><b>${esc(next.t.name)} · ${fmtDate(next.d)}</b><span>${next.i===0?'сегодня':next.i===1?'завтра':`через ${next.i} ${plural(next.i,'день','дня','дней')}`}${next.t.start_time?` · с ${next.t.start_time}`:''} · ${fmtH(netOf(next.t))}</span></div></div>`:''}
+    <div class="sec-title"><h3>Дни по типам</h3></div>
     <div class="card pad">
-      ${total?`<div class="donutwrap">
+      ${totalDays?`<div class="donutwrap">
         <div class="donut"><svg viewBox="0 0 132 132"><circle cx="66" cy="66" r="${R}" stroke="var(--surface-2)" fill="none"/>${rings}</svg>
-          <div class="donut__c"><b>${total}</b><span>дней</span></div></div>
-        <div class="dlegend">${list.map(x=>`<div class="dl"><i style="background:${x.t.color_hex}"></i><b>${esc(x.t.name)}</b><span>${Math.round(x.n/total*100)}%</span></div>`).join('')}</div>
+          <div class="donut__c"><b>${totalDays}</b><span>дней</span></div></div>
+        <div class="dlegend">${list.map(x=>`<div class="dl"><i style="background:${x.t.color_hex}"></i><b>${esc(x.t.name)}</b><span>${x.n}</span></div>`).join('')}</div>
       </div>`:'<p class="tiny muted">Отметь смены — здесь появится аналитика.</p>'}
     </div>
-    <div class="sec-title"><h3>Часы по типам</h3></div>
+    <div class="sec-title"><h3>Рабочие часы по типам</h3></div>
     <div class="card pad"><div class="bars">
-      ${list.map(x=>({x,h:x.n*hoursOf(x.t)})).sort((a,b)=>b.h-a.h).map(({x,h})=>{
-        const mx=Math.max(...list.map(z=>z.n*hoursOf(z.t)),1);
-        return `<div><div class="bar__top"><b>${x.t.emoji} ${esc(x.t.name)}</b><span>${x.n} × ${fmtH(hoursOf(x.t))} = ${fmtH(h)}</span></div>
-        <div class="bar__track"><div class="bar__fill" style="width:${Math.max(4,h/mx*100)}%;background:linear-gradient(90deg,${rgba(x.t.color_hex,.55)},${x.t.color_hex})"></div></div></div>`;
-      }).join('')||'<p class="tiny muted">Пока пусто.</p>'}
-    </div></div>`;
+      ${workList.map(x=>{ const h=x.n*netOf(x.t);
+        return `<div><div class="bar__top"><b>${x.t.emoji} ${esc(x.t.name)}</b><span>${x.n} × ${fmtH(netOf(x.t))} = ${fmtH(h)}</span></div>
+        <div class="bar__track"><div class="bar__fill" style="width:${Math.max(4,h/maxH*100)}%;background:${x.t.color_hex}"></div></div></div>`;
+      }).join('')||'<p class="tiny muted">Рабочих смен пока нет.</p>'}
+    </div>${brk?`<p class="tiny muted" style="margin-top:12px">🍽 Обеды за период: ${fmtH(brk)} — в часы не входят.</p>`:''}</div>`;
 }
 
 /* ============================================================
@@ -777,17 +823,20 @@ function closeSheet(){
 function repaintSheet(html){ const sh=$('sheetRoot').querySelector('.sheet'); if(sh) sh.innerHTML='<div class="sheet__grab"></div>'+html; }
 function typeButtons(current,act){
   const list=orderedTypes();
-  if(!list.length) return `<p class="tiny muted">Сначала создай тип смены.</p>`;
-  return `<div class="typegrid">${list.map(t=>`<button class="tbtn ${current===t.id?'is-current':''}" data-act="${act}" data-id="${t.id}" style="background:${rgba(t.color_hex,.3)};border-color:${rgba(t.color_hex,.8)}"><span>${t.emoji}</span><b>${esc(t.name)}<i class="tbtn__h">${t.is_rest?'выходной':fmtH(hoursOf(t))}</i></b></button>`).join('')}</div>`;
+  if(!list.length) return `<p class="tiny muted">Сначала создай смену.</p>`;
+  return `<div class="typegrid">${list.map(t=>`<button class="tbtn ${current===t.id?'is-current':''}" data-act="${act}" data-id="${t.id}" style="--c:${t.color_hex};--ci:${readableOn(t.color_hex)}"><span>${t.emoji}</span><b>${esc(t.name)}<i class="tbtn__h">${isRest(t)?'выходной':fmtH(netOf(t))}</i></b></button>`).join('')}</div>`;
 }
 function sheetDay(dateStr){
   const d=fromIso(dateStr);
   const cur=(peek(d.getFullYear(),d.getMonth(),'personal').entries[dateStr]||[])[0];
-  const t=cur?typeById(cur.type_id):null;
+  const t=cur?(typeById(cur.type_id)||cur):null;
   openSheet(`
     <div class="sheet__head"><div><h3>${d.getDate()} ${MONTHS[d.getMonth()]}</h3><p>${WD_FULL[weekdayIdx(d)]} · ${d.getFullYear()}</p></div>
       <button class="iconbtn" data-act="sheet:close" aria-label="Закрыть"><svg><use href="#i-x"/></svg></button></div>
-    ${cur?`<div class="previewchip" style="background:${rgba(cur.color,.24)};border-color:${rgba(cur.color,.8)};margin-bottom:12px"><span>${cur.emoji}</span><b>${esc(cur.name)}</b><div style="flex:1"></div><span class="tiny muted">${t&&t.is_rest?'выходной':fmtH(cur.hours||hoursOf(t))}${t&&t.start_time?` · ${t.start_time}${endTime(t)?'–'+endTime(t):''}`:''}</span></div>`:''}
+    ${t?`<div class="previewchip" style="--c:${t.color_hex};--ci:${readableOn(t.color_hex)};margin-bottom:12px">
+      <span>${t.emoji}</span><b>${esc(t.name)}</b><div style="flex:1"></div>
+      <span class="tiny">${isRest(t)?'выходной':summary(t)}</span></div>
+      ${!isRest(t)&&t.start_time?`<p class="tiny muted" style="margin:-6px 0 12px 2px">🕒 ${t.start_time}${endTime(t)?' → '+endTime(t):''} · ${fmtMin(Number(t.break_minutes||0))}</p>`:''}`:''}
     ${typeButtons(cur?cur.type_id:null,'day:set')}
     <div class="sheet__foot">
       ${cur?`<button class="btn btn--danger" data-act="day:clear"><svg><use href="#i-trash"/></svg> Очистить</button>
@@ -797,32 +846,36 @@ function sheetDay(dateStr){
 }
 function sheetTeamDay(dateStr){
   const d=fromIso(dateStr), arr=peek(d.getFullYear(),d.getMonth(),'team',S.teamId).entries[dateStr]||[];
-  const total=arr.reduce((a,x)=>a+Number(x.hours||0),0);
-  openSheet(`<div class="sheet__head"><div><h3>${d.getDate()} ${MONTHS[d.getMonth()]}</h3><p>${arr.length} ${plural(arr.length,'смена','смены','смен')} · ${fmtH(total)}</p></div>
+  const total=arr.reduce((a,x)=>a+netOf(typeById(x.type_id)||x),0);
+  openSheet(`<div class="sheet__head"><div><h3>${d.getDate()} ${MONTHS[d.getMonth()]}</h3><p>${fmtH(total)} рабочих у команды</p></div>
     <button class="iconbtn" data-act="sheet:close" aria-label="Закрыть"><svg><use href="#i-x"/></svg></button></div>
-    <div class="daylist">${arr.map(x=>`<div class="member"><span class="trow__sw" style="background:${rgba(x.color,.28)};border:1px solid ${rgba(x.color,.7)}">${x.emoji}</span>
-      <span class="member__meta"><b>${esc(x.user||'—')}</b><span>${esc(x.name)} · ${x.hours?fmtH(x.hours):'выходной'}</span></span></div>`).join('')||'<p class="tiny muted">В этот день смен нет.</p>'}</div>`,{date:dateStr});
+    <div class="daylist">${arr.map(x=>{ const t=typeById(x.type_id)||x;
+      return `<div class="member"><span class="trow__sw" style="background:${x.color};color:${readableOn(x.color)}">${x.emoji}</span>
+      <span class="member__meta"><b>${esc(x.user||'—')}</b><span>${esc(x.name)} · ${isRest(t)?'выходной':fmtH(netOf(t))}</span></span></div>`;
+    }).join('')||'<p class="tiny muted">В этот день смен нет.</p>'}</div>`,{date:dateStr});
 }
 function sheetPicker(title,subtitle,act,ctx){
   openSheet(`<div class="sheet__head"><div><h3>${esc(title)}</h3><p>${esc(subtitle)}</p></div>
     <button class="iconbtn" data-act="sheet:close" aria-label="Закрыть"><svg><use href="#i-x"/></svg></button></div>${typeButtons(null,act)}`,ctx);
 }
 
-/* ---------- ЧАСЫ ЗА МЕСЯЦ (отдельное окно) ---------- */
+/* ---------- окно часов ---------- */
 async function sheetHours(y,m){
   openSheet(`<div class="sheet__head"><div><h3>Часы за месяц</h3><p>${MONTHS[m]} ${y}</p></div>
     <button class="iconbtn" data-act="sheet:close" aria-label="Закрыть"><svg><use href="#i-x"/></svg></button></div>
-    <div class="loader">Считаю часы…</div>`,{y,m,kind:'hours'});
+    <div class="loader">Считаю рабочие часы…</div>`,{y,m,kind:'hours'});
   let st;
   try{ st=await raw(`/api/stats?year=${y}&month=${m+1}`); }
   catch(e){ repaintSheet(`<div class="sheet__head"><div><h3>Часы за месяц</h3><p>ошибка</p></div>
     <button class="iconbtn" data-act="sheet:close"><svg><use href="#i-x"/></svg></button></div><p class="tiny muted">${esc(e.message)}</p>`); return; }
-  const max=Math.max(...st.by_type.map(x=>x.hours),1);
+  const work=st.by_type.filter(x=>!x.is_rest);
+  const rests=st.by_type.filter(x=>x.is_rest);
+  const max=Math.max(...work.map(x=>x.hours),1);
   const wmax=Math.max(...st.weeks,1);
   const delta=st.delta_hours;
   const deltaTxt=st.prev_hours?`${delta>=0?'+':'−'}${fmtH(Math.abs(delta))} к ${MONTHS[m===0?11:m-1]}`:'первый месяц с данными';
-  const html=`
-    <div class="sheet__head"><div><h3>Часы за месяц</h3><p>${MONTHS[m]} ${y}</p></div>
+  repaintSheet(`
+    <div class="sheet__head"><div><h3>Часы за месяц</h3><p>${MONTHS[m]} ${y} · без обеда и выходных</p></div>
       <button class="iconbtn" data-act="sheet:close" aria-label="Закрыть"><svg><use href="#i-x"/></svg></button></div>
     <div class="hoursnav">
       <button class="iconbtn" data-act="hours:prev" aria-label="Предыдущий"><svg><use href="#i-left"/></svg></button>
@@ -830,20 +883,27 @@ async function sheetHours(y,m){
       <button class="iconbtn" data-act="hours:next" aria-label="Следующий"><svg><use href="#i-right"/></svg></button>
     </div>
     <div class="kpis" style="margin-top:14px">
-      <div class="kpi kpi--a"><span>Смен</span><b>${st.shifts}</b><i>отмечено</i></div>
-      <div class="kpi kpi--b"><span>Средняя</span><b>${(Math.round(st.avg_hours*10)/10).toLocaleString('ru-RU')}</b><i>часов на смену</i></div>
-      <div class="kpi kpi--c"><span>Рабочих</span><b>${st.work_days}</b><i>дней</i></div>
-      <div class="kpi kpi--d"><span>Выходных</span><b>${st.rest_days}</b><i>дней</i></div>
+      <div class="kpi kpi--a"><span>Рабочих смен</span><b>${st.work_days}</b><i>средняя ${fmtH(st.avg_hours)}</i></div>
+      <div class="kpi kpi--b"><span>На работе</span><b>${Math.round(st.gross_hours)}</b><i>часов всего</i></div>
+      <div class="kpi kpi--c"><span>Обеды</span><b>${Math.round(st.break_hours*10)/10}</b><i>не считаются</i></div>
+      <div class="kpi kpi--d"><span>Выходных</span><b>${st.rest_days}</b><i>дней отдыха</i></div>
     </div>
-    <div class="sec-title"><h3>По типам смен</h3></div>
-    ${st.by_type.length?`<div class="hourstable">${st.by_type.map(x=>`
+    <div class="formula">
+      <span>${fmtH(st.gross_hours)} на работе</span><b>−</b><span>${fmtH(st.break_hours)} обед</span>
+      <b>=</b><span class="formula__res">${fmtH(st.total_hours)} в зачёт</span>
+    </div>
+    <div class="sec-title"><h3>Рабочие смены</h3></div>
+    ${work.length?`<div class="hourstable">${work.map(x=>`
       <div class="hoursrow">
-        <span class="hoursrow__e" style="background:${rgba(x.color,.26)};border:1px solid ${rgba(x.color,.7)}">${x.emoji}</span>
-        <span class="hoursrow__m"><b>${esc(x.name)}</b><span>${x.count} × ${x.hours_each?fmtH(x.hours_each):'выходной'}</span>
-          <span class="bar__track" style="margin-top:5px"><span class="bar__fill" style="display:block;width:${Math.max(3,x.hours/max*100)}%;background:linear-gradient(90deg,${rgba(x.color,.5)},${x.color})"></span></span></span>
+        <span class="hoursrow__e" style="background:${x.color};color:${readableOn(x.color)}">${x.emoji}</span>
+        <span class="hoursrow__m"><b>${esc(x.name)}</b>
+          <span>${x.count} × ${fmtH(x.net_each)}${x.break_minutes?` (${fmtH(x.hours_each)} − ${breakLabel(x.break_minutes)})`:''}</span>
+          <span class="bar__track" style="margin-top:5px"><span class="bar__fill" style="display:block;width:${Math.max(3,x.hours/max*100)}%;background:${x.color}"></span></span></span>
         <span class="hoursrow__h">${fmtH(x.hours)}</span>
-      </div>`).join('')}</div>`:'<p class="tiny muted">В этом месяце смен нет — отметь их в календаре или примени автографик.</p>'}
-    <div class="sec-title"><h3>По неделям</h3></div>
+      </div>`).join('')}</div>`:'<p class="tiny muted">Рабочих смен в этом месяце нет.</p>'}
+    ${rests.length?`<div class="sec-title"><h3>Выходные и отдых</h3></div>
+    <div class="restlist">${rests.map(x=>`<span class="lg"><i style="background:${x.color}"></i>${x.emoji} ${esc(x.name)} · ${x.count} ${plural(x.count,'день','дня','дней')} · 0 ч</span>`).join('')}</div>`:''}
+    <div class="sec-title"><h3>Рабочие часы по неделям</h3></div>
     <div class="weekbars">${st.weeks.map((w,i)=>`
       <div class="weekbar"><span class="weekbar__v">${w?Math.round(w):'—'}</span>
         <span class="weekbar__t"><span style="height:${Math.max(4,w/wmax*100)}%"></span></span>
@@ -851,35 +911,53 @@ async function sheetHours(y,m){
     <div class="sheet__foot">
       <button class="btn" data-act="hours:today">Текущий месяц</button>
       <button class="btn btn--primary" data-act="nav" data-view="pattern"><svg><use href="#i-wand"/></svg> Автографик</button>
-    </div>`;
-  repaintSheet(html);
+    </div>`);
   S.sheetCtx={y,m,kind:'hours'};
 }
 
 /* ---------- редактор смены ---------- */
 function sheetEditor(id){
   const t=id?typeById(id):null;
-  const ctx={ id:id||null, draft:t?{...t}:{name:'',emoji:'☀️',color_hex:PALETTE[0],hours:12,is_rest:false,start_time:''} };
+  const ctx={ id:id||null, draft:t?{...t}:{name:'',emoji:'☀️',color_hex:PALETTE[0],hours:12,break_minutes:60,is_rest:false,start_time:'08:00'} };
   if(ctx.draft.start_time==null) ctx.draft.start_time='';
+  ctx.draft.break_minutes=Number(ctx.draft.break_minutes||0);
   const html=()=>{
-    const d=ctx.draft, h=Number(d.hours||0);
+    const d=ctx.draft, h=Number(d.hours||0), b=Math.min(Number(d.break_minutes||0),Math.round(h*60));
+    const net=isRest(d)?0:Math.max(0,h-b/60);
     return `
-    <div class="sheet__head"><div><h3>${ctx.id?'Изменить смену':'Новая смена'}</h3><p>знак, цвет и длительность</p></div>
+    <div class="sheet__head"><div><h3>${ctx.id?'Изменить смену':'Новая смена'}</h3><p>часы, обед и цвет</p></div>
       <button class="iconbtn" data-act="sheet:close" aria-label="Закрыть"><svg><use href="#i-x"/></svg></button></div>
-    <div class="previewchip" id="edPreview" style="background:${rgba(d.color_hex,.26)};border-color:${rgba(d.color_hex,.8)};margin-bottom:14px">
+    <div class="previewchip" id="edPreview" style="--c:${d.color_hex};--ci:${readableOn(d.color_hex)};margin-bottom:12px">
       <span>${d.emoji}</span><b>${esc(d.name||'Без названия')}</b><div style="flex:1"></div>
-      <span class="tiny muted">${d.is_rest?'выходной':fmtH(h)}</span></div>
+      <span class="tiny">${d.is_rest?'выходной':fmtH(net)}</span></div>
     <div class="field" style="margin-bottom:14px"><label>Название</label>
       <input class="input" id="edName" maxlength="30" value="${esc(d.name)}" placeholder="Например, Ночная" data-field="ed:name"></div>
-    <div class="field" style="margin-bottom:12px"><label>Длительность</label>
+
+    <div class="field" style="margin-bottom:10px"><label>Часов на работе</label>
       <div class="hourstep">
         <button class="iconbtn" data-act="ed:h-" aria-label="Меньше"><svg><use href="#i-left"/></svg></button>
-        <div class="hourstep__v"><b>${d.is_rest?'0':(Math.round(h*10)/10).toLocaleString('ru-RU')}</b><span>часов</span></div>
+        <div class="hourstep__v"><b>${(Math.round(h*10)/10).toLocaleString('ru-RU')}</b><span>часов</span></div>
         <button class="iconbtn" data-act="ed:h+" aria-label="Больше"><svg><use href="#i-right"/></svg></button>
         <input class="input hourstep__i" type="number" min="0" max="24" step="0.5" value="${h}" data-field="ed:hours" aria-label="Часы">
       </div>
-      <div class="scrollx" style="padding-bottom:2px">${HOURS_STEPS.map(v=>`<button class="chip ${!d.is_rest&&h===v&&v!==0?'is-on':''}" data-act="ed:hset" data-v="${v}">${v===0?'🌴 0':v+' ч'}</button>`).join('')}</div>
+      <div class="scrollx" style="padding-bottom:2px">${HOURS_STEPS.map(v=>`<button class="chip ${h===v?'is-on':''}" data-act="ed:hset" data-v="${v}">${v===0?'🌴 0':v+' ч'}</button>`).join('')}</div>
     </div>
+
+    <div class="field" style="margin-bottom:10px"><label>🍽 Обед и перерывы — не идут в рабочее время</label>
+      <div class="hourstep">
+        <button class="iconbtn" data-act="ed:b-" aria-label="Меньше обеда"><svg><use href="#i-left"/></svg></button>
+        <div class="hourstep__v"><b>${b}</b><span>минут</span></div>
+        <button class="iconbtn" data-act="ed:b+" aria-label="Больше обеда"><svg><use href="#i-right"/></svg></button>
+        <input class="input hourstep__i" type="number" min="0" max="720" step="5" value="${b}" data-field="ed:break" aria-label="Обед в минутах">
+      </div>
+      <div class="scrollx" style="padding-bottom:2px">${BREAK_STEPS.filter(v=>v<=h*60).map(v=>`<button class="chip ${b===v?'is-on':''}" data-act="ed:bset" data-v="${v}">${breakLabel(v)}</button>`).join('')}</div>
+    </div>
+
+    <div class="formula" style="margin-bottom:12px">
+      <span>${fmtH(h)}</span><b>−</b><span>${fmtH(b/60)}</span><b>=</b>
+      <span class="formula__res">${d.is_rest?'выходной':fmtH(net)+' в зачёт'}</span>
+    </div>
+
     <div class="formgrid" style="margin-bottom:12px">
       <div class="field"><label>Начало</label><input class="input" type="time" value="${esc(d.start_time||'')}" data-field="ed:start"></div>
       <div class="field"><label>Окончание</label><input class="input" value="${endTime(d)||'—'}" readonly></div>
@@ -889,7 +967,7 @@ function sheetEditor(id){
       ${PALETTE.map(c=>`<button class="sw ${c.toLowerCase()===String(d.color_hex).toLowerCase()?'is-on':''}" style="background:${c}" data-act="ed:color" data-c="${c}" aria-label="${c}"></button>`).join('')}
       <span class="sw sw--custom" title="Свой цвет"><input type="color" value="${d.color_hex}" data-field="ed:custom" aria-label="Свой цвет"></span>
     </div></div>
-    <div class="switch"><span class="switch__label"><b>Это выходной</b><i>Часы = 0, не входит в рабочую серию</i></span>
+    <div class="switch"><span class="switch__label"><b>Это выходной</b><i>Часы = 0, в зачёт не идёт</i></span>
       <button class="toggle ${d.is_rest?'is-on':''}" data-act="ed:rest" aria-label="Выходной"></button></div>
     <div class="sheet__foot">
       ${ctx.id?`<button class="btn btn--danger" data-act="t:del" data-id="${ctx.id}" aria-label="Удалить"><svg><use href="#i-trash"/></svg></button>`:''}
@@ -905,32 +983,27 @@ function sheetEditor(id){
 async function sheetSettings(){
   if(!S.srv){ try{ await refreshSettings(); }catch(e){} }
   if(!S.zones.length){ try{ S.zones=await raw('/api/timezones'); }catch(e){ S.zones=[]; } }
-  const srv=S.srv||{timezone:'UTC',timezone_label:'UTC',utc_offset:'UTC+0',local_time:'—',reminder_enabled:false,reminder_time:'20:00',week_start:S.set.week};
-  const html=`
+  const srv=S.srv||{timezone:'UTC',timezone_label:'UTC',utc_offset:'UTC+0',local_time:'—',reminder_enabled:false,reminder_time:'20:00'};
+  openSheet(`
     <div class="sheet__head"><div><h3>Настройки</h3><p>время, напоминания, вид</p></div>
       <button class="iconbtn" data-act="sheet:close" aria-label="Закрыть"><svg><use href="#i-x"/></svg></button></div>
-
     <div class="note" style="margin-bottom:14px"><svg><use href="#i-clock"/></svg>
       <div><p><b>${esc(srv.timezone_label)}</b> · ${esc(srv.utc_offset)} · у тебя сейчас <b>${esc(srv.local_time)}</b></p></div></div>
-
     <div class="field" style="margin-bottom:14px"><label>Часовой пояс</label>
       <select class="select" data-field="srv:tz">
         ${S.zones.map(z=>`<option value="${z.id}" ${z.id===srv.timezone?'selected':''}>${esc(z.label)} · ${esc(z.offset)}</option>`).join('')}
         ${S.zones.some(z=>z.id===srv.timezone)?'':`<option value="${esc(srv.timezone)}" selected>${esc(srv.timezone_label)}</option>`}
       </select></div>
-
-    <div class="switch"><span class="switch__label"><b>Напоминания о смене</b><i>Вечером пришлю завтрашнюю смену и часы</i></span>
+    <div class="switch"><span class="switch__label"><b>Напоминания о смене</b><i>Вечером пришлю смену и рабочие часы</i></span>
       <button class="toggle ${srv.reminder_enabled?'is-on':''}" data-act="srv:rem" aria-label="Напоминания"></button></div>
     <div class="field" style="margin:12px 0 14px"><label>Время напоминания</label>
       <div class="scrollx" style="padding-bottom:2px">
         ${REM_TIMES.map(t=>`<button class="chip ${srv.reminder_time===t?'is-on':''}" data-act="srv:remt" data-v="${t}">${t}</button>`).join('')}
         <input class="input" style="width:110px;flex:0 0 auto" type="time" value="${esc(srv.reminder_time||'20:00')}" data-field="srv:remtime" aria-label="Своё время">
       </div></div>
-
     <div class="field" style="margin-bottom:14px"><label>Первый день недели</label><div class="segment">
       ${[[1,'Понедельник'],[0,'Воскресенье']].map(([k,n])=>`<button class="${S.set.week===k?'is-on':''}" data-act="srv:week" data-v="${k}">${n}</button>`).join('')}
     </div></div>
-
     <div class="sec-title"><h3>Оформление</h3></div>
     <div class="field" style="margin-bottom:12px"><label>Тема</label><div class="segment">
       ${[['night','Ночь'],['dusk','Сумерки'],['dawn','Рассвет']].map(([k,n])=>`<button class="${S.set.theme===k?'is-on':''}" data-act="set:theme" data-v="${k}">${n}</button>`).join('')}
@@ -944,14 +1017,13 @@ async function sheetSettings(){
     <div class="sheet__foot">
       <button class="btn" data-act="set:reset"><svg><use href="#i-refresh"/></svg> Сбросить вид</button>
       <button class="btn btn--primary" data-act="sheet:close">Готово</button>
-    </div>`;
-  openSheet(html,{kind:'settings'});
+    </div>`,{kind:'settings'});
 }
 function sheetCalMenu(){
   openSheet(`<div class="sheet__head"><div><h3>Действия</h3><p>${MONTHS[S.cur.getMonth()]} ${S.cur.getFullYear()}</p></div>
     <button class="iconbtn" data-act="sheet:close" aria-label="Закрыть"><svg><use href="#i-x"/></svg></button></div>
     <div class="typelist">
-      <button class="preset" data-act="hours:open"><span class="preset__e">⏱</span><span class="preset__m"><b>Часы за месяц</b><span>разбор по сменам и неделям</span></span></button>
+      <button class="preset" data-act="hours:open"><span class="preset__e">⏱</span><span class="preset__m"><b>Часы за месяц</b><span>без обеда и выходных</span></span></button>
       <button class="preset" data-act="sel:month"><span class="preset__e">🗓️</span><span class="preset__m"><b>Выбрать все дни месяца</b><span>для массового назначения</span></span></button>
       <button class="preset" data-act="cal:clear"><span class="preset__e">🧹</span><span class="preset__m"><b>Очистить месяц</b><span>убрать все отметки</span></span></button>
       <button class="preset" data-act="nav" data-view="pattern"><span class="preset__e">✨</span><span class="preset__m"><b>Построить автографик</b><span>цикл 2/2, 3/3, день-ночь</span></span></button>
@@ -961,7 +1033,7 @@ function sheetPatternSave(){
   const c=S.pattern.cycle;
   if(!c.length) return toast('Сначала собери цикл',{kind:'info'});
   const signs=c.map(id=>{const t=typeById(id);return t?t.emoji:'⚠️';}).join(' ');
-  const h=c.reduce((a,id)=>a+hoursOf(typeById(id)),0);
+  const h=c.reduce((a,id)=>a+netOf(typeById(id)),0);
   openSheet(`<div class="sheet__head"><div><h3>Сохранить цикл</h3><p>${signs} · ${fmtH(h)}</p></div>
     <button class="iconbtn" data-act="sheet:close"><svg><use href="#i-x"/></svg></button></div>
     <div class="field" style="margin-bottom:14px"><label>Название</label>
@@ -972,20 +1044,19 @@ function sheetPatternSave(){
 }
 function sheetPatternRun(id){
   const p=S.patterns.find(x=>x.id===id); if(!p) return;
-  const today=new Date();
   const signs=p.cycle.map(cid=>{const t=typeById(cid);return t?t.emoji:'⚠️';}).join(' ');
-  const h=p.cycle.reduce((a,cid)=>a+hoursOf(typeById(cid)),0);
+  const h=p.cycle.reduce((a,cid)=>a+netOf(typeById(cid)),0);
   openSheet(`<div class="sheet__head"><div><h3>${esc(p.name)}</h3><p>${signs} · ${fmtH(h)} за цикл</p></div>
     <button class="iconbtn" data-act="sheet:close"><svg><use href="#i-x"/></svg></button></div>
     <div class="formgrid">
-      <div class="field"><label>Старт</label><input class="input" type="date" id="runStart" value="${iso(today)}" data-field="run:start"></div>
+      <div class="field"><label>Старт</label><input class="input" type="date" id="runStart" value="${iso(new Date())}" data-field="run:start"></div>
       <div class="field"><label>Месяцев</label><select class="select" id="runMonths" data-field="run:months">
         ${[1,3,6,12].map(n=>`<option value="${n}" ${n===(p.months||1)?'selected':''}>${n}</option>`).join('')}</select></div>
     </div>
     <div class="switch" style="margin-top:8px"><span class="switch__label"><b>Перезаписывать занятое</b><i>Иначе пропускаем дни со сменой</i></span>
       <button class="toggle is-on" id="runOver" data-act="run:over" aria-label="Перезаписывать"></button></div>
     <div class="sheet__foot"><button class="btn btn--primary btn--block" data-act="p:rungo" data-id="${p.id}"><svg><use href="#i-spark"/></svg> Применить</button></div>`,
-    {kind:'patrun',id,start:iso(today),months:p.months||1,overwrite:true});
+    {kind:'patrun',id,start:iso(new Date()),months:p.months||1,overwrite:true});
 }
 
 /* ============================================================
@@ -1008,18 +1079,16 @@ async function bulk(items,label,{undoable=true}={}){
   S.busy=true;
   const dates=[...new Set(items.map(keyOf))], snap=snapshot(dates);
   const touched=items.map(i=>[i.year,i.month-1]);
-  items.forEach(i=>{
-    const t=i.shift_type_id!=null?typeById(i.shift_type_id):null;
-    setLocal(keyOf(i),t?[{emoji:t.emoji,name:t.name,color:t.color_hex,type_id:t.id,hours:hoursOf(t),is_rest:isRest(t)}]:[],i.year,i.month-1);
-  });
+  items.forEach(i=>{ const t=i.shift_type_id!=null?typeById(i.shift_type_id):null;
+    setLocal(keyOf(i),t?[entryDTO(t)]:[],i.year,i.month-1); });
   render(); buzz('success');
   try{
     await writeMany(items);
     await reloadMonths(touched);
     S.busy=false; render();
-    const n=items.length;
-    const h=items.reduce((a,i)=>a+(i.shift_type_id!=null?hoursOf(typeById(i.shift_type_id)):0),0);
-    toast(label||`${n} ${plural(n,'день','дня','дней')} · ${fmtH(h)}`,{kind:'ok',ttl:7000,action:undoable?{label:'Отменить',fn:async()=>{
+    const work=items.filter(i=>i.shift_type_id!=null&&!isRest(typeById(i.shift_type_id)));
+    const h=work.reduce((a,i)=>a+netOf(typeById(i.shift_type_id)),0);
+    toast(label||`${work.length} рабочих · ${fmtH(h)}`,{kind:'ok',ttl:7000,action:undoable?{label:'Отменить',fn:async()=>{
       await bulk(Object.keys(snap).map(k=>itemOf(k,snap[k])),'Изменение отменено',{undoable:false});
     }}:null});
   }catch(e){
@@ -1030,7 +1099,7 @@ async function bulk(items,label,{undoable=true}={}){
 async function setDay(dateStr,tid){
   const d=fromIso(dateStr), t=typeById(tid);
   const prev=(peek(d.getFullYear(),d.getMonth(),'personal').entries[dateStr]||[])[0];
-  setLocal(dateStr,t?[{emoji:t.emoji,name:t.name,color:t.color_hex,type_id:t.id,hours:hoursOf(t),is_rest:isRest(t)}]:[],d.getFullYear(),d.getMonth());
+  setLocal(dateStr,t?[entryDTO(t)]:[],d.getFullYear(),d.getMonth());
   render(); pulse(dateStr); buzz('success');
   try{
     if(tid==null) await raw('/api/delete-shift',{method:'POST',body:JSON.stringify({year:d.getFullYear(),month:d.getMonth()+1,day:d.getDate()})});
@@ -1111,8 +1180,7 @@ async function go(view){
 }
 async function shiftMonth(delta){
   S.cur=new Date(S.cur.getFullYear(),S.cur.getMonth()+delta,1);
-  S.sel.days.clear();
-  await ensureVisible(); render();
+  S.sel.days.clear(); await ensureVisible(); render();
 }
 function fillYearStrip(){
   const y=S.cur.getFullYear(), jobs=[];
@@ -1186,7 +1254,7 @@ const ACT = {
   'sel:apply': ()=>{
     const days=[...S.sel.days];
     if(!days.length) return toast('Выбери хотя бы один день',{kind:'info'});
-    if(!S.types.length) return toast('Сначала создай тип смены',{kind:'info'});
+    if(!S.types.length) return toast('Сначала создай смену',{kind:'info'});
     sheetPicker('Назначить смену',`${days.length} ${plural(days.length,'день','дня','дней')} выбрано`,'bulk:set',{days});
   },
   'bulk:set': async b=>{
@@ -1206,7 +1274,7 @@ const ACT = {
   'p:over': ()=>{ S.pattern.overwrite=!S.pattern.overwrite; paintPattern(); },
   'p:save': ()=>sheetPatternSave(),
   'p:savego': async()=>{
-    const ctx=S.sheetCtx; const name=((ctx&&ctx.name)||'').trim();
+    const ctx=S.sheetCtx, name=((ctx&&ctx.name)||'').trim();
     if(!name) return toast('Введи название цикла',{kind:'err'});
     try{
       await raw('/api/patterns',{method:'POST',body:JSON.stringify({name,cycle:S.pattern.cycle,months:S.pattern.length==='month'?1:+S.pattern.length})});
@@ -1214,7 +1282,7 @@ const ACT = {
     }catch(e){ toast('Ошибка: '+e.message,{kind:'err'}); }
   },
   'p:load': b=>{ const p=S.patterns.find(x=>x.id===+b.dataset.id); if(!p)return;
-    S.pattern.cycle=p.cycle.filter(id=>typeById(id)); paintPattern(); toast('Цикл загружен в конструктор',{kind:'info'}); },
+    S.pattern.cycle=p.cycle.filter(id=>typeById(id)); paintPattern(); toast('Цикл загружен',{kind:'info'}); },
   'p:del': async b=>{ const id=+b.dataset.id, p=S.patterns.find(x=>x.id===id);
     try{ await raw('/api/patterns/'+id,{method:'DELETE'}); await refreshPatterns(); paintPattern();
       toast('Паттерн удалён',{kind:'ok',action:p?{label:'Вернуть',fn:async()=>{
@@ -1225,14 +1293,12 @@ const ACT = {
   'run:over': ()=>{ const c=S.sheetCtx; if(!c)return; c.overwrite=!c.overwrite; $('runOver').classList.toggle('is-on',c.overwrite); },
   'p:rungo': async b=>{
     const ctx=S.sheetCtx; if(!ctx) return;
-    const id=+b.dataset.id;
     try{
-      const res=await raw(`/api/patterns/${id}/apply`,{method:'POST',body:JSON.stringify({start:ctx.start,months:ctx.months,overwrite:ctx.overwrite})});
+      const res=await raw(`/api/patterns/${+b.dataset.id}/apply`,{method:'POST',body:JSON.stringify({start:ctx.start,months:ctx.months,overwrite:ctx.overwrite})});
       const d=fromIso(ctx.start);
       S.cur=new Date(d.getFullYear(),d.getMonth(),1);
-      invalidateAll(); await ensureVisible();
-      closeSheet(); buzz('success');
-      toast(`${res.count} ${plural(res.count,'день','дня','дней')} · ${fmtH(res.hours)}`,{kind:'ok',ttl:6000});
+      invalidateAll(); await ensureVisible(); closeSheet(); buzz('success');
+      toast(`${res.count} ${plural(res.count,'день','дня','дней')} · ${fmtH(res.hours)} рабочих`,{kind:'ok',ttl:6000});
       await go('calendar');
     }catch(e){ toast('Ошибка: '+e.message,{kind:'err'}); }
   },
@@ -1250,17 +1316,16 @@ const ACT = {
     const p=PRESETS.find(x=>x.id===b.dataset.id); if(!p) return;
     closeSheet();
     const created=[];
-    for(const [name,emoji,color,hours,start] of p.types){
+    for(const [name,emoji,color,hours,brk,start] of p.types){
       let t=S.types.find(x=>x.name.toLowerCase()===name.toLowerCase());
       if(!t){
-        t=await raw('/api/shift-types',{method:'POST',body:JSON.stringify({name,emoji,color_hex:color,hours,is_rest:hours===0,start_time:start})});
+        t=await raw('/api/shift-types',{method:'POST',body:JSON.stringify({name,emoji,color_hex:color,hours,break_minutes:brk,is_rest:hours===0,start_time:start})});
         S.types.push(t); syncOrder();
       }
       created.push(t.id);
     }
     S.pattern.cycle=p.cycle.map(i=>created[i]);
-    await refreshTypes();
-    await go('pattern');
+    await refreshTypes(); await go('pattern');
     toast('Шаблон «'+p.title+'» готов — проверь и примени',{kind:'info',ttl:5200});
   },
 
@@ -1268,31 +1333,45 @@ const ACT = {
 
   't:new': ()=>{ closeSheet(); sheetEditor(null); },
   't:edit': b=>{ closeSheet(); sheetEditor(+b.dataset.id); },
-  'ed:emoji': b=>{ const c=S.sheetCtx; if(!c||!c.draft)return; c.draft.emoji=b.dataset.e; c.repaint(); },
-  'ed:color': b=>{ const c=S.sheetCtx; if(!c||!c.draft)return; c.draft.color_hex=b.dataset.c; c.repaint(); },
-  'ed:rest': ()=>{ const c=S.sheetCtx; if(!c||!c.draft)return;
+  'ed:emoji': b=>{ const c=S.sheetCtx; if(!c)return; c.draft.emoji=b.dataset.e; c.repaint(); },
+  'ed:color': b=>{ const c=S.sheetCtx; if(!c)return; c.draft.color_hex=b.dataset.c; c.repaint(); },
+  'ed:rest': ()=>{ const c=S.sheetCtx; if(!c)return;
     c.draft.is_rest=!c.draft.is_rest;
-    if(c.draft.is_rest){ c.draft._lastHours=Number(c.draft.hours||12); c.draft.hours=0; }
-    else c.draft.hours=c.draft._lastHours||12;
+    if(c.draft.is_rest){ c.draft._h=Number(c.draft.hours||12); c.draft.hours=0; c.draft.break_minutes=0; }
+    else { c.draft.hours=c.draft._h||12; c.draft.break_minutes=Math.min(60,Math.round(c.draft.hours*60)); }
     c.repaint(); },
-  'ed:h-': ()=>{ const c=S.sheetCtx; if(!c||!c.draft)return;
-    const h=Math.max(0,Number(c.draft.hours||0)-0.5); c.draft.hours=h; c.draft.is_rest=h===0; c.repaint(); },
-  'ed:h+': ()=>{ const c=S.sheetCtx; if(!c||!c.draft)return;
-    const h=Math.min(24,Number(c.draft.hours||0)+0.5); c.draft.hours=h; c.draft.is_rest=false; c.repaint(); },
-  'ed:hset': b=>{ const c=S.sheetCtx; if(!c||!c.draft)return;
-    const h=Number(b.dataset.v); c.draft.hours=h; c.draft.is_rest=h===0; c.repaint(); },
+  'ed:h-': ()=>{ const c=S.sheetCtx; if(!c)return;
+    c.draft.hours=Math.max(0,Number(c.draft.hours||0)-0.5);
+    c.draft.is_rest=c.draft.hours===0;
+    c.draft.break_minutes=Math.min(Number(c.draft.break_minutes||0),Math.round(c.draft.hours*60));
+    c.repaint(); },
+  'ed:h+': ()=>{ const c=S.sheetCtx; if(!c)return;
+    c.draft.hours=Math.min(24,Number(c.draft.hours||0)+0.5); c.draft.is_rest=false; c.repaint(); },
+  'ed:hset': b=>{ const c=S.sheetCtx; if(!c)return;
+    c.draft.hours=Number(b.dataset.v); c.draft.is_rest=c.draft.hours===0;
+    c.draft.break_minutes=Math.min(Number(c.draft.break_minutes||0),Math.round(c.draft.hours*60));
+    c.repaint(); },
+  'ed:b-': ()=>{ const c=S.sheetCtx; if(!c)return;
+    c.draft.break_minutes=Math.max(0,Number(c.draft.break_minutes||0)-15); c.repaint(); },
+  'ed:b+': ()=>{ const c=S.sheetCtx; if(!c)return;
+    const lim=Math.round(Number(c.draft.hours||0)*60);
+    c.draft.break_minutes=Math.min(lim,Number(c.draft.break_minutes||0)+15); c.repaint(); },
+  'ed:bset': b=>{ const c=S.sheetCtx; if(!c)return;
+    c.draft.break_minutes=Math.min(Number(b.dataset.v),Math.round(Number(c.draft.hours||0)*60)); c.repaint(); },
   'ed:save': async()=>{
-    const c=S.sheetCtx; if(!c||!c.draft) return;
+    const c=S.sheetCtx; if(!c) return;
     const d=c.draft, name=(d.name||'').trim();
     if(!name) return toast('Введи название',{kind:'err'});
     const hours=Math.max(0,Math.min(24,Number(d.hours||0)));
-    const body={name,emoji:d.emoji,color_hex:d.color_hex,hours,is_rest:!!d.is_rest||hours===0,start_time:d.start_time||null};
+    const brk=Math.max(0,Math.min(Number(d.break_minutes||0),Math.round(hours*60)));
+    const body={name,emoji:d.emoji,color_hex:d.color_hex,hours,break_minutes:brk,
+      is_rest:!!d.is_rest||hours===0,start_time:d.start_time||null};
     try{
       if(c.id) await raw('/api/shift-types/'+c.id,{method:'PATCH',body:JSON.stringify(body)});
       else await raw('/api/shift-types',{method:'POST',body:JSON.stringify(body)});
       await refreshTypes(); invalidateAll(); await ensureVisible();
       closeSheet(); render(); buzz('success');
-      toast(`Смена сохранена · ${body.is_rest?'выходной':fmtH(hours)}`);
+      toast(body.is_rest?'Выходной сохранён':`Смена сохранена · ${fmtH(hours-brk/60)} рабочих`);
     }catch(e){ toast('Ошибка: '+e.message,{kind:'err'}); }
   },
   't:del': async b=>{
@@ -1309,7 +1388,8 @@ const ACT = {
       S.filter.delete(id);
       invalidateAll(); await ensureVisible(); render(); buzz('warning');
       toast(`«${t.name}» удалена`,{kind:'ok',ttl:8000,action:{label:'Вернуть',fn:async()=>{
-        const nt=await raw('/api/shift-types',{method:'POST',body:JSON.stringify({name:t.name,emoji:t.emoji,color_hex:t.color_hex,hours:hoursOf(t),is_rest:isRest(t),start_time:t.start_time||null})});
+        const nt=await raw('/api/shift-types',{method:'POST',body:JSON.stringify({name:t.name,emoji:t.emoji,
+          color_hex:t.color_hex,hours:grossOf(t),break_minutes:Number(t.break_minutes||0),is_rest:isRest(t),start_time:t.start_time||null})});
         await refreshTypes();
         const items=Object.keys(snap).filter(k=>snap[k]===id).map(k=>itemOf(k,nt.id));
         if(items.length) await bulk(items,'Смена восстановлена',{undoable:false});
@@ -1331,16 +1411,25 @@ const FIELD = {
   'run:months': i=>{ if(S.sheetCtx) S.sheetCtx.months=+i.value; },
   'srv:tz': async i=>{ await patchSettings({timezone:i.value}); await sheetSettings(); toast('Часовой пояс обновлён'); },
   'srv:remtime': async i=>{ if(!i.value) return; await patchSettings({reminder_time:i.value}); await sheetSettings(); toast('Время: '+i.value); },
-  'ed:name': i=>{ const c=S.sheetCtx; if(!c||!c.draft)return; c.draft.name=i.value;
+  'ed:name': i=>{ const c=S.sheetCtx; if(!c)return; c.draft.name=i.value;
     const p=$('edPreview'); if(p) p.querySelector('b').textContent=i.value||'Без названия'; },
-  'ed:hours': i=>{ const c=S.sheetCtx; if(!c||!c.draft)return;
+  'ed:hours': i=>{ const c=S.sheetCtx; if(!c)return;
     const h=Math.max(0,Math.min(24,Number(i.value||0)));
     c.draft.hours=h; c.draft.is_rest=h===0;
-    const p=$('edPreview'); if(p) p.querySelector('.tiny').textContent=c.draft.is_rest?'выходной':fmtH(h);
-    const v=document.querySelector('.hourstep__v b'); if(v) v.textContent=c.draft.is_rest?'0':String(Math.round(h*10)/10).replace('.',','); },
-  'ed:start': i=>{ const c=S.sheetCtx; if(!c||!c.draft)return; c.draft.start_time=i.value||''; c.repaint(); },
-  'ed:custom': i=>{ const c=S.sheetCtx; if(!c||!c.draft)return; c.draft.color_hex=i.value;
-    const p=$('edPreview'); if(p){ p.style.background=rgba(i.value,.26); p.style.borderColor=rgba(i.value,.8); }
+    c.draft.break_minutes=Math.min(Number(c.draft.break_minutes||0),Math.round(h*60));
+    const v=document.querySelector('.hourstep__v b'); if(v) v.textContent=String(Math.round(h*10)/10).replace('.',',');
+    const p=$('edPreview'); if(p) p.querySelector('.tiny').textContent=c.draft.is_rest?'выходной':fmtH(h-c.draft.break_minutes/60);
+    const f=document.querySelector('.formula__res'); if(f) f.textContent=c.draft.is_rest?'выходной':fmtH(h-c.draft.break_minutes/60)+' в зачёт'; },
+  'ed:break': i=>{ const c=S.sheetCtx; if(!c)return;
+    const lim=Math.round(Number(c.draft.hours||0)*60);
+    c.draft.break_minutes=Math.max(0,Math.min(lim,Number(i.value||0)));
+    const vs=document.querySelectorAll('.hourstep__v b'); if(vs[1]) vs[1].textContent=String(c.draft.break_minutes);
+    const net=Number(c.draft.hours||0)-c.draft.break_minutes/60;
+    const p=$('edPreview'); if(p) p.querySelector('.tiny').textContent=c.draft.is_rest?'выходной':fmtH(net);
+    const f=document.querySelector('.formula__res'); if(f) f.textContent=c.draft.is_rest?'выходной':fmtH(net)+' в зачёт'; },
+  'ed:start': i=>{ const c=S.sheetCtx; if(!c)return; c.draft.start_time=i.value||''; c.repaint(); },
+  'ed:custom': i=>{ const c=S.sheetCtx; if(!c)return; c.draft.color_hex=i.value;
+    const p=$('edPreview'); if(p){ p.style.setProperty('--c',i.value); p.style.setProperty('--ci',readableOn(i.value)); }
     document.querySelectorAll('.swatches .sw').forEach(s=>{ if(!s.classList.contains('sw--custom')) s.classList.remove('is-on'); }); },
 };
 
@@ -1353,6 +1442,7 @@ document.addEventListener('click',e=>{
 document.addEventListener('input',e=>{ const i=e.target.closest('[data-field]'); if(!i)return; const f=FIELD[i.dataset.field]; if(f) Promise.resolve(f(i)).catch(()=>{}); });
 document.addEventListener('change',e=>{ const i=e.target.closest('[data-field]'); if(!i)return;
   if(i.dataset.field==='ed:custom'){ const c=S.sheetCtx; if(c&&c.repaint){ c.draft.color_hex=i.value; c.repaint(); } return; }
+  if(i.dataset.field==='ed:hours'||i.dataset.field==='ed:break'){ const c=S.sheetCtx; if(c&&c.repaint){ c.repaint(); } return; }
   const f=FIELD[i.dataset.field]; if(f) Promise.resolve(f(i)).catch(err=>toast('Ошибка: '+err.message,{kind:'err'})); });
 document.addEventListener('keydown',e=>{ if(e.key==='Escape') closeSheet(); });
 
@@ -1394,7 +1484,6 @@ async function boot(){
   mount('overview'); render();
   setTimeout(fillYearStrip,600);
   if(!S.types.length) setTimeout(()=>toast('Начни с шаблона — «Смены» → 2 через 2',{kind:'info',ttl:6000}),900);
-  else if(S.types.every(t=>!hoursOf(t)&&!isRest(t))) setTimeout(()=>toast('Укажи часы смен — и статистика оживёт',{kind:'info',ttl:6000}),900);
 }
 boot().catch(e=>toast('Запуск: '+e.message,{kind:'err',ttl:8000}));
 

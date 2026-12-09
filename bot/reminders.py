@@ -2,13 +2,15 @@ import asyncio
 import logging
 from datetime import date, timedelta
 
+from aiogram.types import InlineKeyboardButton, WebAppInfo
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import tzones
+import worktime as wt
 from database.db import async_session
 from database.models import User, ShiftEntry, ShiftType
-from bot.keyboards import inline, hours_text
+from bot.keyboards import inline, hours_text, get_webapp_url
 
 log = logging.getLogger("shiftflow.reminders")
 
@@ -39,22 +41,18 @@ async def reminder_text(session: AsyncSession, user: User, target: date) -> str:
         return text
 
     _, t = row
-    if t.is_rest:
-        return head + f"{t.emoji} <b>{t.name}</b> — отдыхай, часов не считаем.\n"
+    if wt.is_rest(t):
+        return head + f"{t.emoji} <b>{t.name}</b> — отдыхай, в часы не идёт.\n"
 
     text = head + f"{t.emoji} <b>{t.name}</b>\n"
-    text += f"⏱ Длительность: <b>{hours_text(t.hours)}</b>\n"
+    text += f"⏱ Рабочих часов: <b>{hours_text(wt.net(t))}</b>\n"
+    if wt.break_hours(t):
+        text += f"🍽 Обед: {wt.fmt_minutes(t.break_minutes)} (не считается)\n"
     if t.start_time:
         text += f"🕒 Начало: <b>{t.start_time}</b>\n"
-        try:
-            h, m = map(int, t.start_time.split(":"))
-            total = h * 60 + m + int(round(float(t.hours or 0) * 60))
-            text += f"🏁 Окончание: <b>{(total // 60) % 24:02d}:{total % 60:02d}</b>"
-            if total >= 24 * 60:
-                text += " (следующего дня)"
-            text += "\n"
-        except Exception:
-            pass
+        end = wt.end_time(t)
+        if end:
+            text += f"🏁 Окончание: <b>{end}</b>\n"
     return text
 
 
@@ -63,13 +61,11 @@ async def tick(bot):
         users = (await s.execute(select(User).where(User.reminder_enabled == True))).scalars().all()  # noqa: E712
         for u in users:
             try:
-                tz = u.timezone or "UTC"
-                now = tzones.now(tz)
+                now = tzones.now(u.timezone or "UTC")
                 today = now.date()
                 if u.last_reminded_on == today:
                     continue
-                target_hhmm = u.reminder_time or "20:00"
-                hh, mm = map(int, target_hhmm.split(":"))
+                hh, mm = map(int, (u.reminder_time or "20:00").split(":"))
                 if now.hour * 60 + now.minute < hh * 60 + mm:
                     continue
 
@@ -89,14 +85,11 @@ async def tick(bot):
                         continue
 
                 text = await reminder_text(s, u, tomorrow)
-                from bot.keyboards import get_webapp_url
-                rows = [[
-                    __import__("aiogram").types.InlineKeyboardButton(text="📅 Календарь", callback_data="open_calendar")
-                ]]
+                rows = []
                 url = get_webapp_url()
                 if url:
-                    from aiogram.types import InlineKeyboardButton, WebAppInfo
-                    rows.insert(0, [InlineKeyboardButton(text="🚀 Открыть приложение", web_app=WebAppInfo(url=url))])
+                    rows.append([InlineKeyboardButton(text="🚀 Открыть приложение", web_app=WebAppInfo(url=url))])
+                rows.append([InlineKeyboardButton(text="📅 Календарь", callback_data="cal:open")])
                 await bot.send_message(u.tg_id, text, reply_markup=inline(rows))
                 u.last_reminded_on = today
                 await s.commit()

@@ -7,8 +7,8 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from database.db import async_session
 from bot.handlers import router as main_router
 from bot.shift_handlers import router as shift_router
-from bot.calendar_handlers import router as calendar_router
 from bot.settings_handlers import router as settings_router
+from bot.calendar_handlers import router as calendar_router
 
 
 def create_bot() -> Bot:
@@ -21,8 +21,8 @@ def create_bot() -> Bot:
 def create_dispatcher() -> Dispatcher:
     dp = Dispatcher(storage=MemoryStorage())
     dp.include_router(main_router)
-    dp.include_router(settings_router)
     dp.include_router(shift_router)
+    dp.include_router(settings_router)
     dp.include_router(calendar_router)
 
     @dp.update.outer_middleware

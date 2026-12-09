@@ -5,6 +5,8 @@ from aiogram.types import (
     InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo,
 )
 
+from worktime import fmt as hours_text, net, gross, is_rest, summary, fmt_minutes, end_time  # noqa: F401
+
 BTN_CALENDAR = "📅 Мой календарь"
 BTN_TEAMS = "👥 Мои команды"
 BTN_STATS = "📊 Статистика"
@@ -19,9 +21,7 @@ def get_webapp_url():
     if not url:
         return None
     url = url.strip().rstrip("/")
-    if not url.startswith("https://"):
-        return None
-    return url
+    return url if url.startswith("https://") else None
 
 
 def main_menu():
@@ -41,9 +41,10 @@ def calendar_menu():
     url = get_webapp_url()
     if url:
         rows.append([InlineKeyboardButton(text="🚀 Открыть приложение", web_app=WebAppInfo(url=url))])
-    rows.append([InlineKeyboardButton(text="📅 Календарь в чате", callback_data="open_calendar")])
-    rows.append([InlineKeyboardButton(text="🎨 Типы смен", callback_data="shifts_menu")])
+    rows.append([InlineKeyboardButton(text="📅 Календарь в чате", callback_data="cal:open")])
+    rows.append([InlineKeyboardButton(text="🎨 Типы смен", callback_data="sh:menu")])
     rows.append([InlineKeyboardButton(text="🔁 Автопаттерны", callback_data="st:pat")])
+    rows.append([InlineKeyboardButton(text="📊 Часы за месяц", callback_data="stat:today")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -51,8 +52,6 @@ def inline(rows):
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def hours_text(h):
-    h = float(h or 0)
-    if h == int(h):
-        return f"{int(h)} ч"
-    return f"{h:.1f}".replace(".", ",") + " ч"
+def webapp_row(text="🚀 Открыть приложение"):
+    url = get_webapp_url()
+    return [InlineKeyboardButton(text=text, web_app=WebAppInfo(url=url))] if url else []

@@ -7,10 +7,11 @@ from aiogram.types import Message, CallbackQuery, InlineKeyboardButton
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import worktime as wt
 from database.models import User, Team, TeamMember, ShiftType, ShiftEntry
 from bot.keyboards import (
     main_menu, calendar_menu, inline, hours_text,
-    BTN_CALENDAR, BTN_TEAMS, BTN_STATS, BTN_SETTINGS, BTN_HELP,
+    BTN_CALENDAR, BTN_TEAMS, BTN_STATS, BTN_HELP,
 )
 
 router = Router()
@@ -40,8 +41,8 @@ async def cmd_start(message: Message, command: CommandObject, session: AsyncSess
         await handle_invite(message, command.args[5:], session)
         return
     await message.answer(
-        "👋 Привет! Я <b>ShiftFlow</b> — календарь смен, часов и общего графика.\n\n"
-        "Создай типы смен, укажи длительность — и я посчитаю часы за месяц.",
+        "👋 Привет! Я <b>ShiftFlow</b> — календарь смен и рабочего времени.\n\n"
+        "Создай смену, укажи длительность и обед — выходные и перерывы я в часы не считаю.",
         reply_markup=main_menu(),
     )
 
@@ -62,6 +63,16 @@ async def handle_invite(message: Message, code: str, session: AsyncSession):
     await message.answer(f"🎉 Ты добавлен в команду «{team.name}»!", reply_markup=main_menu())
 
 
+@router.callback_query(F.data == "menu:main")
+async def cb_main_menu(callback: CallbackQuery):
+    try:
+        await callback.message.delete()
+    except Exception:
+        pass
+    await callback.message.answer("🏠 Главное меню", reply_markup=main_menu())
+    await callback.answer()
+
+
 # ---------- КАЛЕНДАРЬ ----------
 
 @router.message(F.text == BTN_CALENDAR)
@@ -70,8 +81,8 @@ async def show_calendar_menu(message: Message, session: AsyncSession):
     types = (await session.execute(select(ShiftType).where(ShiftType.user_id == message.from_user.id))).scalars().all()
     if not types:
         await message.answer(
-            "📅 Сначала создай хотя бы один <b>тип смены</b> — например «День, 12 ч».",
-            reply_markup=inline([[InlineKeyboardButton(text="➕ Создать тип смены", callback_data="shift_create")]]),
+            "📅 Сначала создай хотя бы одну <b>смену</b> — например «День, 12 ч, обед 1 ч».",
+            reply_markup=inline([[InlineKeyboardButton(text="➕ Создать смену", callback_data="sh:create")]]),
         )
         return
     await message.answer("📅 <b>Твой календарь смен</b>\n\nВыбери режим:", reply_markup=calendar_menu())
@@ -89,21 +100,22 @@ async def stats_payload(session: AsyncSession, uid: int, y: int, m: int):
         .order_by(ShiftEntry.date)
     )).all()
 
-    total = 0.0
+    net = gross = brk = 0.0
     work = rest = 0
-    per = {}
-    weeks = [0.0] * 5
+    per, weeks = {}, [0.0] * 5
     for e, t in rows:
-        h = float(t.hours or 0)
-        total += h
-        if t.is_rest:
+        n = wt.net(t)
+        if wt.is_rest(t):
             rest += 1
         else:
             work += 1
+            net += n
+            gross += wt.gross(t)
+            brk += wt.break_hours(t)
         d = per.setdefault(t.id, {"t": t, "n": 0, "h": 0.0})
         d["n"] += 1
-        d["h"] += h
-        weeks[min(4, (e.date.day - 1) // 7)] += h
+        d["h"] += n
+        weeks[min(4, (e.date.day - 1) // 7)] += n
 
     prev_start = date(y - 1, 12, 1) if m == 1 else date(y, m - 1, 1)
     prev_rows = (await session.execute(
@@ -111,40 +123,46 @@ async def stats_payload(session: AsyncSession, uid: int, y: int, m: int):
         .join(ShiftType, ShiftEntry.shift_type_id == ShiftType.id)
         .where(ShiftEntry.user_id == uid, ShiftEntry.date >= prev_start, ShiftEntry.date < start)
     )).all()
-    prev = sum(float(t.hours or 0) for _, t in prev_rows)
-    delta = total - prev
+    prev = sum(wt.net(t) for _, t in prev_rows)
+    delta = net - prev
 
     text = f"📊 <b>{MONTHS[m].capitalize()} {y}</b>\n\n"
-    text += f"⏱ <b>{hours_text(total)}</b> за месяц"
+    text += f"⏱ Рабочее время: <b>{hours_text(net)}</b>"
     if prev:
-        sign = "+" if delta >= 0 else "−"
-        text += f"  ({sign}{hours_text(abs(delta))} к прошлому)"
+        text += f"  ({'+' if delta >= 0 else '−'}{hours_text(abs(delta))} к прошлому)"
     text += "\n"
-    text += f"🧑‍🏭 Рабочих дней: <b>{work}</b>   🌴 Выходных: <b>{rest}</b>\n"
-    if rows:
-        text += f"📐 Средняя смена: <b>{hours_text(total / len(rows))}</b>\n"
-    text += "\n"
+    if brk > 0:
+        text += f"🍽 Обеды: <b>{hours_text(brk)}</b> (в часы не входят)\n"
+        text += f"🏢 На работе всего: {hours_text(gross)}\n"
+    text += f"\n🧑‍🏭 Рабочих смен: <b>{work}</b>   🌴 Выходных: <b>{rest}</b>\n"
+    if work:
+        text += f"📐 Средняя смена: <b>{hours_text(net / work)}</b> (только рабочие)\n"
 
     if not rows:
-        text += "<i>В этом месяце смен нет.</i>\n"
+        text += "\n<i>В этом месяце отметок нет.</i>\n"
     else:
-        text += "<b>По типам смен:</b>\n"
+        text += "\n<b>По типам смен:</b>\n"
         for d in sorted(per.values(), key=lambda x: -x["h"]):
             t = d["t"]
-            each = hours_text(t.hours)
-            text += f"{t.emoji} {t.name}: {d['n']} × {each} = <b>{hours_text(d['h'])}</b>\n"
-        text += "\n<b>По неделям:</b>\n"
+            if wt.is_rest(t):
+                text += f"{t.emoji} {t.name}: {d['n']} × выходной = <b>0 ч</b>\n"
+            else:
+                each = wt.net(t)
+                extra = f" (−{hours_text(wt.break_hours(t))} обед)" if wt.break_hours(t) else ""
+                text += f"{t.emoji} {t.name}: {d['n']} × {hours_text(each)}{extra} = <b>{hours_text(d['h'])}</b>\n"
+        text += "\n<b>Рабочие часы по неделям:</b>\n"
         for i, w in enumerate(weeks):
             if w or i < 4:
                 bar = "▰" * min(10, int(round(w / 12))) or "▱"
                 text += f"{i + 1} нед: {bar} {hours_text(w)}\n"
 
     rows_kb = [
-        [InlineKeyboardButton(text="◀️", callback_data=f"stat_{y}_{m}_-1"),
-         InlineKeyboardButton(text="Сегодня", callback_data="stat_today"),
-         InlineKeyboardButton(text="▶️", callback_data=f"stat_{y}_{m}_1")],
-        [InlineKeyboardButton(text="⏱ Часы смен", callback_data="st:hours")],
-        [InlineKeyboardButton(text="🔙 В меню", callback_data="back_to_main")],
+        [InlineKeyboardButton(text="◀️", callback_data=f"stat:{y}:{m}:-1"),
+         InlineKeyboardButton(text="Сегодня", callback_data="stat:today"),
+         InlineKeyboardButton(text="▶️", callback_data=f"stat:{y}:{m}:1")],
+        [InlineKeyboardButton(text="⏱ Часы и обеды смен", callback_data="st:hours")],
+        [InlineKeyboardButton(text="📅 Календарь", callback_data="cal:open")],
+        [InlineKeyboardButton(text="🔙 В меню", callback_data="menu:main")],
     ]
     return {"text": text, "reply_markup": inline(rows_kb), "parse_mode": "HTML"}
 
@@ -156,19 +174,26 @@ async def show_stats(message: Message, session: AsyncSession):
     await message.answer(**await stats_payload(session, message.from_user.id, t.year, t.month))
 
 
-@router.callback_query(F.data.startswith("stat_"))
+@router.callback_query(F.data.startswith("stat:"))
 async def cb_stats(callback: CallbackQuery, session: AsyncSession):
-    parts = callback.data.split("_")
-    if parts[1] == "today":
+    parts = callback.data.split(":")
+    if len(parts) == 2 and parts[1] == "today":
         t = date.today()
         y, m = t.year, t.month
-    else:
-        y, m, delta = int(parts[1]), int(parts[2]), int(parts[3])
+    elif len(parts) == 4:
+        try:
+            y, m, delta = int(parts[1]), int(parts[2]), int(parts[3])
+        except ValueError:
+            await callback.answer("Некорректные данные", show_alert=True)
+            return
         m += delta
         if m < 1:
             m, y = 12, y - 1
         elif m > 12:
             m, y = 1, y + 1
+    else:
+        await callback.answer()
+        return
     await callback.message.edit_text(**await stats_payload(session, callback.from_user.id, y, m))
     await callback.answer()
 
@@ -182,12 +207,13 @@ async def teams_payload(user_id: int, session: AsyncSession):
     if not tms:
         return {
             "text": "📭 У тебя пока нет команд.\n\nСоздай команду, чтобы вести общий календарь!",
-            "reply_markup": inline([[InlineKeyboardButton(text="➕ Создать команду", callback_data="team_create")]]),
+            "reply_markup": inline([[InlineKeyboardButton(text="➕ Создать команду", callback_data="team:create")]]),
         }
     rows = [[InlineKeyboardButton(
-        text=f"{'🔗' if t.owner_id == user_id else '👥'} {t.name}", callback_data=f"team_info_{t.id}"
+        text=f"{'🔗' if t.owner_id == user_id else '👥'} {t.name}", callback_data=f"team:info:{t.id}"
     )] for t in tms]
-    rows.append([InlineKeyboardButton(text="➕ Создать новую команду", callback_data="team_create")])
+    rows.append([InlineKeyboardButton(text="➕ Создать новую команду", callback_data="team:create")])
+    rows.append([InlineKeyboardButton(text="🔙 В меню", callback_data="menu:main")])
     return {"text": "📋 <b>Твои команды:</b>", "reply_markup": inline(rows)}
 
 
@@ -197,13 +223,13 @@ async def show_teams(message: Message, session: AsyncSession):
     await message.answer(**await teams_payload(message.from_user.id, session))
 
 
-@router.callback_query(F.data == "teams_list")
+@router.callback_query(F.data == "team:list")
 async def cb_teams_list(callback: CallbackQuery, session: AsyncSession):
     await callback.message.edit_text(**await teams_payload(callback.from_user.id, session))
     await callback.answer()
 
 
-@router.callback_query(F.data == "team_create")
+@router.callback_query(F.data == "team:create")
 async def cb_team_create(callback: CallbackQuery, session: AsyncSession):
     uid = callback.from_user.id
     await ensure_user(session, callback.from_user)
@@ -221,15 +247,19 @@ async def cb_team_create(callback: CallbackQuery, session: AsyncSession):
         f"✅ Команда «<b>{name}</b>» создана!\n\n🔗 Ссылка (нажми, чтобы скопировать):\n<code>{link}</code>",
         reply_markup=inline([
             [InlineKeyboardButton(text="📤 Поделиться", url=f"https://t.me/share/url?url={link}")],
-            [InlineKeyboardButton(text="🔙 Назад", callback_data="teams_list")],
+            [InlineKeyboardButton(text="🔙 Назад", callback_data="team:list")],
         ]),
     )
     await callback.answer()
 
 
-@router.callback_query(F.data.startswith("team_info_"))
+@router.callback_query(F.data.startswith("team:info:"))
 async def cb_team_info(callback: CallbackQuery, session: AsyncSession):
-    team_id = int(callback.data.split("_")[2])
+    parts = callback.data.split(":")
+    if len(parts) != 3 or not parts[2].isdigit():
+        await callback.answer("Некорректные данные", show_alert=True)
+        return
+    team_id = int(parts[2])
     uid = callback.from_user.id
     team = (await session.execute(select(Team).where(Team.id == team_id))).scalar_one_or_none()
     if not team:
@@ -247,7 +277,7 @@ async def cb_team_info(callback: CallbackQuery, session: AsyncSession):
         link = f"https://t.me/{me.username}?start=join_{team.invite_code}"
         text += f"\n🔗 <code>{link}</code>"
         rows.append([InlineKeyboardButton(text="📤 Поделиться", url=f"https://t.me/share/url?url={link}")])
-    rows.append([InlineKeyboardButton(text="🔙 Назад", callback_data="teams_list")])
+    rows.append([InlineKeyboardButton(text="🔙 Назад", callback_data="team:list")])
     await callback.message.edit_text(text, reply_markup=inline(rows))
     await callback.answer()
 
@@ -258,10 +288,11 @@ async def cb_team_info(callback: CallbackQuery, session: AsyncSession):
 async def show_help(message: Message):
     await message.answer(
         "ℹ️ <b>ShiftFlow</b>\n\n"
-        "🎨 <b>Типы смен</b> — название, знак, цвет и длительность в часах\n"
-        "📅 <b>Календарь</b> — отметки по дням, в чате или в приложении\n"
+        "🎨 <b>Смены</b> — знак, цвет, длительность и обед\n"
+        "🍽 <b>Обед</b> вычитается: 12 ч − 1 ч = 11 ч рабочих\n"
+        "🌴 <b>Выходные</b> в рабочее время не входят\n"
         "🔁 <b>Автопаттерны</b> — цикл 2/2, 3/3, день-ночь на месяцы вперёд\n"
-        "📊 <b>Статистика</b> — часы за месяц, дни, серии\n"
+        "📊 <b>Статистика</b> — рабочие часы за месяц и по неделям\n"
         "🔔 <b>Напоминания</b> — вечером расскажу о завтрашней смене\n"
         "👥 <b>Команды</b> — общий график с друзьями по ссылке"
     )

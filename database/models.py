@@ -13,7 +13,7 @@ class User(Base):
     username = Column(String, nullable=True)
     first_name = Column(String, nullable=True)
     timezone = Column(String, default="UTC")
-    week_start = Column(Integer, default=1)          # 1 = Пн, 0 = Вс
+    week_start = Column(Integer, default=1)
     reminder_enabled = Column(Boolean, default=False)
     reminder_time = Column(String, default="20:00")
     last_reminded_on = Column(Date, nullable=True)
@@ -48,9 +48,10 @@ class ShiftType(Base):
     name = Column(String, nullable=False)
     color_hex = Column(String, default="#3b82f6")
     emoji = Column(String, default="🟦")
-    hours = Column(Float, default=0)                 # длительность смены
-    is_rest = Column(Boolean, default=False)         # выходной / отсыпной
-    start_time = Column(String, nullable=True)       # "08:00"
+    hours = Column(Float, default=0)             # время на работе, включая обед
+    break_minutes = Column(Integer, default=0)   # обед — не идёт в рабочее время
+    is_rest = Column(Boolean, default=False)
+    start_time = Column(String, nullable=True)
 
 
 class ShiftEntry(Base):
@@ -68,5 +69,5 @@ class Pattern(Base):
     id = Column(BigInt, primary_key=True, autoincrement=True)
     user_id = Column(BigInteger, ForeignKey("users.tg_id"))
     name = Column(String, nullable=False)
-    cycle = Column(Text, nullable=False)             # JSON: [type_id, ...]
+    cycle = Column(Text, nullable=False)
     months = Column(Integer, default=1)
