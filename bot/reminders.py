@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from datetime import date, timedelta
 
 from aiogram.types import InlineKeyboardButton, WebAppInfo
@@ -8,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import tzones
 import worktime as wt
+from database import db as dbmod
 from database.db import async_session
 from database.models import User, ShiftEntry, ShiftType
 from bot.keyboards import inline, hours_text, get_webapp_url
@@ -15,6 +17,38 @@ from bot.keyboards import inline, hours_text, get_webapp_url
 log = logging.getLogger("shiftflow.reminders")
 
 WD = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
+
+# Кэш списка получателей: без него планировщик будил бы Neon каждую минуту
+# и сжигал compute-часы бесплатного тарифа.
+CACHE_TTL = 1800
+_users: list[dict] = []
+_cached_at = 0.0
+
+
+def _invalidate_cache():
+    global _cached_at
+    _cached_at = 0.0
+
+
+async def _load_users(force: bool = False) -> list[dict]:
+    global _users, _cached_at
+    if not force and _users and time.time() - _cached_at < CACHE_TTL:
+        return _users
+    if not dbmod.DB_OK:
+        return _users
+    try:
+        async with async_session() as s:
+            rows = (await s.execute(select(User).where(User.reminder_enabled == True))).scalars().all()  # noqa: E712
+            _users = [{
+                "id": u.tg_id,
+                "tz": u.timezone or "UTC",
+                "time": u.reminder_time or "20:00",
+                "last": u.last_reminded_on,
+            } for u in rows]
+            _cached_at = time.time()
+    except Exception as e:
+        dbmod.mark_down(str(e))
+    return _users
 
 
 async def reminder_text(session: AsyncSession, user: User, target: date) -> str:
@@ -56,17 +90,27 @@ async def reminder_text(session: AsyncSession, user: User, target: date) -> str:
     return text
 
 
-async def tick(bot):
-    async with async_session() as s:
-        users = (await s.execute(select(User).where(User.reminder_enabled == True))).scalars().all()  # noqa: E712
-        for u in users:
-            try:
-                now = tzones.now(u.timezone or "UTC")
-                today = now.date()
-                if u.last_reminded_on == today:
-                    continue
-                hh, mm = map(int, (u.reminder_time or "20:00").split(":"))
-                if now.hour * 60 + now.minute < hh * 60 + mm:
+async def tick(bot, force: bool = False):
+    if not dbmod.DB_OK:
+        return
+    users = await _load_users(force=force)
+    if not users:
+        return
+
+    for item in users:
+        try:
+            now = tzones.now(item["tz"])
+            today = now.date()
+            if item["last"] == today:
+                continue
+            hh, mm = map(int, item["time"].split(":"))
+            if now.hour * 60 + now.minute < hh * 60 + mm:
+                continue
+
+            async with async_session() as s:
+                u = (await s.execute(select(User).where(User.tg_id == item["id"]))).scalar_one_or_none()
+                if not u or not u.reminder_enabled or u.last_reminded_on == today:
+                    item["last"] = today
                     continue
 
                 tomorrow = today + timedelta(days=1)
@@ -82,6 +126,7 @@ async def tick(bot):
                     if not soon:
                         u.last_reminded_on = today
                         await s.commit()
+                        item["last"] = today
                         continue
 
                 text = await reminder_text(s, u, tomorrow)
@@ -93,12 +138,35 @@ async def tick(bot):
                 await bot.send_message(u.tg_id, text, reply_markup=inline(rows))
                 u.last_reminded_on = today
                 await s.commit()
-            except Exception as e:
-                log.warning("reminder failed for %s: %s", u.tg_id, e)
+                item["last"] = today
+        except Exception as e:
+            if "quota" in str(e).lower():
+                dbmod.mark_down(str(e))
+                return
+            log.warning("reminder failed for %s: %s", item["id"], e)
+
+
+def _next_delay() -> int:
+    """Спим до ближайшего напоминания. Нет получателей — спим полчаса, БД не трогаем."""
+    if not _users:
+        return CACHE_TTL
+    best = CACHE_TTL
+    for item in _users:
+        try:
+            now = tzones.now(item["tz"])
+            hh, mm = map(int, item["time"].split(":"))
+            target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            delta = (target - now).total_seconds()
+            if item["last"] == now.date() or delta < 0:
+                delta += 86400
+            best = min(best, max(60, int(delta)))
+        except Exception:
+            continue
+    return max(60, min(best, CACHE_TTL))
 
 
 async def reminder_loop(bot):
-    log.info("🔔 Планировщик напоминаний запущен")
+    log.info("🔔 Планировщик напоминаний запущен (экономный режим)")
     while True:
         try:
             await tick(bot)
@@ -106,4 +174,4 @@ async def reminder_loop(bot):
             raise
         except Exception as e:
             log.warning("reminder loop: %s", e)
-        await asyncio.sleep(60)
+        await asyncio.sleep(_next_delay())

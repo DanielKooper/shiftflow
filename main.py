@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from api.routes import router as api_router
 from bot.core import create_bot, create_dispatcher
 from bot.reminders import reminder_loop, tick
-from database.db import init_db
+from database import db as dbmod
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -27,8 +27,6 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEBAPP_DIR = os.path.join(BASE_DIR, "webapp")
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-
-# Render отдаёт PORT (по умолчанию 10000), Railway — 8080. Читаем из окружения.
 PORT = int(os.getenv("PORT", "10000"))
 
 
@@ -48,21 +46,19 @@ def resolve_public_url() -> str:
 
 PUBLIC_URL = resolve_public_url()
 KEEP_ALIVE = os.getenv("KEEP_ALIVE", "true").lower() == "true"
-KEEP_ALIVE_MINUTES = max(5, int(os.getenv("KEEP_ALIVE_MINUTES", "10")))
+KEEP_ALIVE_MINUTES = max(5, int(os.getenv("KEEP_ALIVE_MINUTES", "12")))
 
 SECRET = hashlib.sha256(f"shiftflow:{BOT_TOKEN}".encode()).hexdigest()
 CRON_KEY = (os.getenv("CRON_SECRET") or "").strip() or hashlib.sha256(f"cron:{BOT_TOKEN}".encode()).hexdigest()[:32]
 
 bot = create_bot()
 dp = create_dispatcher()
-
 tasks: list[asyncio.Task] = []
 
 
 async def keep_alive_loop():
-    """Render free засыпает без трафика — пингуем себя, чтобы бот не молчал."""
     url = f"{PUBLIC_URL}/health"
-    log.info(f"💓 Keep-alive каждые {KEEP_ALIVE_MINUTES} мин → {url}")
+    log.info(f"💓 Keep-alive каждые {KEEP_ALIVE_MINUTES} мин → {url} (без обращения к БД)")
     while True:
         try:
             await asyncio.sleep(KEEP_ALIVE_MINUTES * 60)
@@ -82,22 +78,27 @@ async def lifespan(app: FastAPI):
     log.info(f"🌐 PUBLIC_URL={PUBLIC_URL or 'не задан'}")
     log.info(f"📁 webapp: {os.listdir(WEBAPP_DIR) if os.path.isdir(WEBAPP_DIR) else 'НЕ НАЙДЕНА'}")
 
-    await init_db()
-    log.info("✅ База данных готова")
+    await dbmod.try_init_db()
+    if not dbmod.DB_OK:
+        log.warning("⏳ Стартуем без БД, watchdog будет переподключаться в фоне")
 
     if PUBLIC_URL:
-        await bot.set_webhook(
-            url=f"{PUBLIC_URL}/webhook",
-            secret_token=SECRET,
-            drop_pending_updates=False,   # сообщения, отправленные во время сна, дойдут после пробуждения
-            allowed_updates=["message", "callback_query"],
-            max_connections=20,
-        )
-        log.info(f"🔗 Webhook: {PUBLIC_URL}/webhook")
-        log.info(f"⏰ Cron-напоминания: {PUBLIC_URL}/cron/reminders?key={CRON_KEY}")
+        try:
+            await bot.set_webhook(
+                url=f"{PUBLIC_URL}/webhook",
+                secret_token=SECRET,
+                drop_pending_updates=False,
+                allowed_updates=["message", "callback_query"],
+                max_connections=20,
+            )
+            log.info(f"🔗 Webhook: {PUBLIC_URL}/webhook")
+            log.info(f"⏰ Cron: {PUBLIC_URL}/cron/reminders?key={CRON_KEY}")
+        except Exception as e:
+            log.error("Не удалось установить webhook: %s", e)
     else:
-        log.warning("⚠️ Публичный URL не определён — Telegram не сможет доставлять сообщения")
+        log.warning("⚠️ Публичный URL не определён")
 
+    tasks.append(asyncio.create_task(dbmod.db_watchdog()))
     tasks.append(asyncio.create_task(reminder_loop(bot)))
     if PUBLIC_URL and KEEP_ALIVE:
         tasks.append(asyncio.create_task(keep_alive_loop()))
@@ -109,9 +110,8 @@ async def lifespan(app: FastAPI):
     for t in tasks:
         try:
             await t
-        except (asyncio.CancelledError, Exception):
+        except BaseException:
             pass
-    # Webhook НЕ удаляем: при рестарте/сне Telegram повторит доставку и разбудит сервис.
     try:
         await bot.session.close()
     except Exception:
@@ -128,12 +128,31 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def db_guard(request: Request, call_next):
+    if request.url.path.startswith("/api/") and not dbmod.DB_OK:
+        return JSONResponse(
+            {"detail": "База данных временно недоступна. Проверь лимиты Neon или смени DATABASE_URL.",
+             "db_error": dbmod.DB_ERROR},
+            status_code=503,
+        )
+    try:
+        return await call_next(request)
+    except Exception as e:
+        if "quota" in str(e).lower() or "InsufficientResources" in type(e).__name__:
+            dbmod.mark_down(str(e))
+            return JSONResponse({"detail": "Превышен лимит базы данных", "db_error": dbmod.DB_ERROR}, status_code=503)
+        raise
+
+
 app.include_router(api_router)
 
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "public_url": PUBLIC_URL or None}
+    return {"status": "ok", "db": "ok" if dbmod.DB_OK else "unavailable",
+            "db_error": dbmod.DB_ERROR or None, "public_url": PUBLIC_URL or None}
 
 
 @app.head("/health")
@@ -170,7 +189,9 @@ async def cron_reminders(request: Request, key: str = ""):
     supplied = key or request.headers.get("X-Cron-Key", "")
     if supplied != CRON_KEY:
         raise HTTPException(403, "Forbidden")
-    await tick(bot)
+    if not dbmod.DB_OK:
+        return {"ok": False, "db": "unavailable"}
+    await tick(bot, force=True)
     return {"ok": True}
 
 
