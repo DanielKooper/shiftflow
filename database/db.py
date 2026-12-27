@@ -1,8 +1,9 @@
 import asyncio
 import logging
 import os
+import re
 import ssl
-from urllib.parse import urlparse, parse_qs, urlunparse
+from urllib.parse import urlparse, parse_qs, urlunparse, quote, unquote
 
 from dotenv import load_dotenv
 from sqlalchemy import inspect, text
@@ -15,14 +16,58 @@ log = logging.getLogger("shiftflow.db")
 DB_OK = False
 DB_ERROR = ""
 
+PLACEHOLDER = re.compile(
+    r"(\[?\s*(your[-_ ]?(database[-_ ]?)?password|your[-_ ]?password|password\s*here|"
+    r"insert[-_ ]?password|вставь[-_ ]?пароль)\s*\]?|<\s*your[^>]*>)",
+    re.IGNORECASE,
+)
+
+_CONFIG_ERROR = ""
+_engine = None
+_factory = None
+IS_SQLITE = True
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+def _quote_credentials(url: str) -> str:
+    """Пароль с @ : / # ? ломает urlparse — кодируем логин и пароль отдельно."""
+    if "://" not in url:
+        return url
+    scheme, rest = url.split("://", 1)
+    if "@" not in rest:
+        return url
+    creds, hostpart = rest.rsplit("@", 1)
+    if ":" in creds:
+        user, pwd = creds.split(":", 1)
+    else:
+        user, pwd = creds, ""
+    user = quote(unquote(user), safe="")
+    pwd = quote(unquote(pwd), safe="")
+    return f"{scheme}://{user}:{pwd}@{hostpart}"
+
 
 def _prepare(url: str):
+    if PLACEHOLDER.search(url):
+        raise ValueError(
+            "DATABASE_URL содержит шаблон вместо пароля. "
+            "Замени [YOUR-PASSWORD] / [YOUR-DATABASE-PASSWORD] на реальный пароль базы "
+            "и убери квадратные скобки."
+        )
+
+    url = _quote_credentials(url)
+
     if url.startswith("postgres://"):
         url = url.replace("postgres://", "postgresql+asyncpg://", 1)
     elif url.startswith("postgresql://"):
         url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
 
     parsed = urlparse(url)
+    if not parsed.hostname:
+        raise ValueError("DATABASE_URL без хоста — проверь строку подключения")
+
     params = parse_qs(parsed.query)
     connect_args = {"timeout": 15, "command_timeout": 25}
 
@@ -36,7 +81,6 @@ def _prepare(url: str):
 
     host = (parsed.hostname or "").lower()
     port = parsed.port or 5432
-    # PgBouncer / Supabase pooler не дружит с prepared statements asyncpg
     if "pooler" in host or port == 6543 or params.get("pgbouncer", [""])[0] == "true":
         connect_args["statement_cache_size"] = 0
 
@@ -44,29 +88,64 @@ def _prepare(url: str):
     return clean, connect_args
 
 
-RAW_URL = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./shiftflow.db")
-IS_SQLITE = RAW_URL.startswith("sqlite")
+def _build():
+    """Собирает движок. При ошибке конфигурации — заглушка, чтобы сервис всё равно стартовал."""
+    global _engine, _factory, IS_SQLITE, _CONFIG_ERROR
+    raw = (os.getenv("DATABASE_URL") or "sqlite+aiosqlite:///./shiftflow.db").strip()
+    IS_SQLITE = raw.startswith("sqlite")
+    _CONFIG_ERROR = ""
 
-if IS_SQLITE:
-    engine = create_async_engine(RAW_URL, echo=False)
-else:
-    _url, _cargs = _prepare(RAW_URL)
-    engine = create_async_engine(
-        _url,
-        echo=False,
-        pool_pre_ping=True,
-        pool_size=5,
-        max_overflow=0,
-        pool_timeout=15,
-        pool_recycle=300,
-        connect_args=_cargs,
-    )
+    if IS_SQLITE:
+        _engine = create_async_engine(raw, echo=False)
+    else:
+        try:
+            url, cargs = _prepare(raw)
+            _engine = create_async_engine(
+                url,
+                echo=False,
+                pool_pre_ping=True,
+                pool_size=5,
+                max_overflow=0,
+                pool_timeout=15,
+                pool_recycle=300,
+                connect_args=cargs,
+            )
+        except Exception as e:
+            _CONFIG_ERROR = str(e)
+            log.error("❌ DATABASE_URL некорректен: %s", _CONFIG_ERROR)
+            _engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
 
-async_session = async_sessionmaker(engine, expire_on_commit=False)
+    _factory = async_sessionmaker(_engine, expire_on_commit=False)
 
 
-class Base(DeclarativeBase):
-    pass
+_build()
+
+
+def async_session():
+    """Совместимо со всеми вызовами `async with async_session() as s`."""
+    return _factory()
+
+
+def _current_engine():
+    return _engine
+
+
+# Совместимость со старым импортом `from database.db import engine`
+class _EngineProxy:
+    def __getattr__(self, name):
+        return getattr(_engine, name)
+
+    def begin(self):
+        return _engine.begin()
+
+    def connect(self):
+        return _engine.connect()
+
+    def dispose(self):
+        return _engine.dispose()
+
+
+engine = _EngineProxy()
 
 
 def mark_down(reason: str = ""):
@@ -80,7 +159,7 @@ def mark_down(reason: str = ""):
 async def init_db():
     from database import models  # noqa: F401
 
-    async with engine.begin() as conn:
+    async with _engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
         def existing_cols(sync_conn):
@@ -132,8 +211,11 @@ async def init_db():
 
 
 async def try_init_db() -> bool:
-    """Пробует поднять схему. Никогда не бросает — сервис должен стартовать в любом случае."""
     global DB_OK, DB_ERROR
+    if _CONFIG_ERROR:
+        DB_OK = False
+        DB_ERROR = _CONFIG_ERROR[:300]
+        return False
     try:
         await init_db()
         DB_OK = True
@@ -147,17 +229,27 @@ async def try_init_db() -> bool:
         return False
 
 
+async def reconfigure() -> bool:
+    """Пересобирает движок из актуального окружения (после правки DATABASE_URL)."""
+    global _engine
+    old = _engine
+    _build()
+    if old is not _engine:
+        try:
+            await old.dispose()
+        except Exception:
+            pass
+    return await try_init_db()
+
+
 async def db_watchdog():
-    """Переподключается только когда база помечена недоступной — в норме нулевая нагрузка."""
     delay = 60
     while True:
         try:
             await asyncio.sleep(delay if not DB_OK else 30)
             if not DB_OK:
-                ok = await try_init_db()
+                ok = await reconfigure()
                 delay = 60 if ok else min(delay * 2, 600)
-                if ok:
-                    delay = 60
         except asyncio.CancelledError:
             raise
         except Exception as e:

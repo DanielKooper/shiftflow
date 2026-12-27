@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
+import runtime
 from api.routes import router as api_router
 from bot.core import create_bot, create_dispatcher
 from bot.reminders import reminder_loop, tick
@@ -28,23 +29,8 @@ WEBAPP_DIR = os.path.join(BASE_DIR, "webapp")
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 PORT = int(os.getenv("PORT", "10000"))
+PUBLIC_URL = runtime.public_url()
 
-
-def resolve_public_url() -> str:
-    url = (os.getenv("PUBLIC_URL") or "").strip()
-    if not url:
-        url = (os.getenv("RENDER_EXTERNAL_URL") or "").strip()
-    if not url and os.getenv("RENDER_EXTERNAL_HOSTNAME"):
-        url = f"https://{os.getenv('RENDER_EXTERNAL_HOSTNAME')}"
-    if not url and os.getenv("RAILWAY_PUBLIC_DOMAIN"):
-        url = f"https://{os.getenv('RAILWAY_PUBLIC_DOMAIN')}"
-    url = url.rstrip("/")
-    if url and not url.startswith("http"):
-        url = "https://" + url
-    return url
-
-
-PUBLIC_URL = resolve_public_url()
 KEEP_ALIVE = os.getenv("KEEP_ALIVE", "true").lower() == "true"
 KEEP_ALIVE_MINUTES = max(5, int(os.getenv("KEEP_ALIVE_MINUTES", "12")))
 
@@ -74,13 +60,16 @@ async def keep_alive_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    log.info(f"🔌 PORT={PORT}")
+    log.info(f"🔌 PORT={PORT} | платформа: {'Render' if runtime.on_render() else 'локально/другое'}")
     log.info(f"🌐 PUBLIC_URL={PUBLIC_URL or 'не задан'}")
     log.info(f"📁 webapp: {os.listdir(WEBAPP_DIR) if os.path.isdir(WEBAPP_DIR) else 'НЕ НАЙДЕНА'}")
 
     await dbmod.try_init_db()
     if not dbmod.DB_OK:
-        log.warning("⏳ Стартуем без БД, watchdog будет переподключаться в фоне")
+        log.warning("⏳ Стартуем без БД: %s", dbmod.DB_ERROR)
+        hint = runtime.db_hint(dbmod.DB_ERROR)
+        if hint:
+            log.warning("💡 %s", hint)
 
     if PUBLIC_URL:
         try:
@@ -133,16 +122,19 @@ app.add_middleware(
 async def db_guard(request: Request, call_next):
     if request.url.path.startswith("/api/") and not dbmod.DB_OK:
         return JSONResponse(
-            {"detail": "База данных временно недоступна. Проверь лимиты Neon или смени DATABASE_URL.",
-             "db_error": dbmod.DB_ERROR},
-            status_code=503,
+            {"detail": "База данных временно недоступна",
+             "db_error": dbmod.DB_ERROR,
+             "hint": runtime.db_hint(dbmod.DB_ERROR)},
+            status=503,
         )
     try:
         return await call_next(request)
     except Exception as e:
         if "quota" in str(e).lower() or "InsufficientResources" in type(e).__name__:
             dbmod.mark_down(str(e))
-            return JSONResponse({"detail": "Превышен лимит базы данных", "db_error": dbmod.DB_ERROR}, status_code=503)
+            return JSONResponse({"detail": "Превышен лимит базы данных",
+                                 "db_error": dbmod.DB_ERROR,
+                                 "hint": runtime.db_hint(dbmod.DB_ERROR)}, status_code=503)
         raise
 
 
@@ -151,8 +143,14 @@ app.include_router(api_router)
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "db": "ok" if dbmod.DB_OK else "unavailable",
-            "db_error": dbmod.DB_ERROR or None, "public_url": PUBLIC_URL or None}
+    return {
+        "status": "ok",
+        "db": "ok" if dbmod.DB_OK else "unavailable",
+        "db_error": dbmod.DB_ERROR or None,
+        "hint": runtime.db_hint(dbmod.DB_ERROR) or None,
+        "public_url": PUBLIC_URL or None,
+        "platform": "render" if runtime.on_render() else "other",
+    }
 
 
 @app.head("/health")
@@ -190,7 +188,7 @@ async def cron_reminders(request: Request, key: str = ""):
     if supplied != CRON_KEY:
         raise HTTPException(403, "Forbidden")
     if not dbmod.DB_OK:
-        return {"ok": False, "db": "unavailable"}
+        return {"ok": False, "db": "unavailable", "hint": runtime.db_hint(dbmod.DB_ERROR)}
     await tick(bot, force=True)
     return {"ok": True}
 

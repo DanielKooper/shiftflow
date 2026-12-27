@@ -5,6 +5,7 @@ from aiogram.types import (
     InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo,
 )
 
+import runtime
 from worktime import fmt as hours_text, net, gross, is_rest, summary, fmt_minutes, end_time  # noqa: F401
 
 BTN_CALENDAR = "📅 Мой календарь"
@@ -15,19 +16,7 @@ BTN_HELP = "❓ Помощь"
 
 
 def get_webapp_url():
-    """Render: RENDER_EXTERNAL_URL / RENDER_EXTERNAL_HOSTNAME. Railway — legacy fallback."""
-    url = (os.getenv("PUBLIC_URL") or "").strip()
-    if not url:
-        url = (os.getenv("RENDER_EXTERNAL_URL") or "").strip()
-    if not url and os.getenv("RENDER_EXTERNAL_HOSTNAME"):
-        url = f"https://{os.getenv('RENDER_EXTERNAL_HOSTNAME')}"
-    if not url and os.getenv("RAILWAY_PUBLIC_DOMAIN"):
-        url = f"https://{os.getenv('RAILWAY_PUBLIC_DOMAIN')}"
-    if not url:
-        return None
-    url = url.strip().rstrip("/")
-    if not url.startswith("http"):
-        url = "https://" + url
+    url = runtime.public_url()
     return url if url.startswith("https://") else None
 
 
