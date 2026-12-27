@@ -9,4 +9,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
+# Render сам задаёт PORT; EXPOSE носит информационный характер
+EXPOSE 10000
+
 CMD ["python", "main.py"]

@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: shiftflow
+    runtime: python
+    plan: free
+    region: frankfurt
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    startCommand: python main.py
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: BOT_TOKEN
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: DEV_MODE
+        value: "false"
+      - key: KEEP_ALIVE
+        value: "true"
+      - key: PYTHONUNBUFFERED
+        value: "1"
